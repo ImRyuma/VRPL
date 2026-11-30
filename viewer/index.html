@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Session Viewer</title>
+  <link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+  <header class="bar">
+    <h1 data-i18n="viewer.title">Session viewer</h1>
+    <label class="field"><span data-i18n="viewer.session">Session</span>
+      <select id="session"></select>
+    </label>
+    <span id="live" class="badge live" hidden data-i18n="viewer.live">Live</span>
+    <div class="spacer"></div>
+    <div class="group" id="ranges">
+      <button data-range="all" data-i18n="viewer.range.all">All</button>
+      <button data-range="1800" data-i18n="viewer.range.30m">30 min</button>
+      <button data-range="300" data-i18n="viewer.range.5m">5 min</button>
+      <button data-range="60" data-i18n="viewer.range.1m">1 min</button>
+    </div>
+    <label class="check" id="followWrap" hidden><input type="checkbox" id="follow" checked> <span data-i18n="viewer.follow">Follow live</span></label>
+    <select id="lang" aria-label="Language"></select>
+  </header>
+
+  <section id="summary" class="summary"></section>
+
+  <main class="layout">
+    <aside class="series" id="series" aria-label="Curves"></aside>
+
+    <section class="charts">
+      <div class="chart-wrap" id="chartWrap">
+        <canvas id="chart"></canvas>
+        <div id="tip" class="tip" hidden></div>
+      </div>
+      <canvas id="overview"></canvas>
+      <input type="range" id="slider" min="0" max="1000" value="1000" aria-label="Time">
+      <p class="hint" data-i18n="viewer.hint">Wheel: zoom · drag: move · click: pin the cursor · arrows: ±1 s (Shift: ±10 s) · double-click: whole session</p>
+      <p id="status" class="status"></p>
+    </section>
+
+    <aside class="info">
+      <div class="cursor-time" id="cursorTime">--:--:--</div>
+      <div class="pinned" id="pinned" hidden data-i18n="viewer.pinned">Cursor pinned</div>
+      <table id="values" class="values"></table>
+      <h3 data-i18n="viewer.events.nearby">Events around the cursor</h3>
+      <ul id="events" class="events"></ul>
+      <h3 data-i18n="viewer.legend">Markers</h3>
+      <ul id="legend" class="legend"></ul>
+    </aside>
+  </main>
+  <script src="viewer.js"></script>
+</body>
+</html>

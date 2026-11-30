@@ -1,0 +1,937 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+
+namespace VRPerformanceLogger
+{
+    /// <summary>
+    /// The recording engine: one tick per second on its own thread. A session starts when vrserver.exe
+    /// (SteamVR) appears and ends when it has been gone for a short grace period. What streams to the headset is read
+    /// by one StreamerSource (config.ini "streamer"); SteamVR's own frame timing (OpenVrBaseline) is read for all.
+    /// </summary>
+    internal sealed class Core
+    {
+        public const string Version = "2.0.0";
+
+        static readonly HashSet<string> KeyProcs = new HashSet<string>
+        {
+            "vrserver", "vrcompositor", "vrmonitor", "vrchat"
+        };
+        static readonly string[] KeyExeNames =
+        {
+            "vrchat.exe", "vrserver.exe", "vrcompositor.exe", "vrmonitor.exe", "vrdashboard.exe", "vrwebhelper.exe"
+        };
+        // Event log providers of the display drivers: NVIDIA, AMD (current and older), Intel (DCH and legacy).
+        static readonly HashSet<string> GpuDriverProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "nvlddmkm", "amdkmdag", "amdwddmg", "atikmdag", "amdkmdap", "igfx", "igfxn", "igfxnd", "igfxCUIService"
+        };
+
+        sealed class Pending { public DateTime DueUtc; public Action Run; }
+
+        public readonly Config Cfg;
+        public readonly string DataDir;
+        public readonly Acc Acc = new Acc();
+        public readonly List<LogSource> Sources = new List<LogSource>();
+        public readonly string SteamDir;
+
+        readonly Dictionary<string, double> state = new Dictionary<string, double>();
+        readonly Dictionary<string, KeyValuePair<DateTime, double>> fresh = new Dictionary<string, KeyValuePair<DateTime, double>>();
+        readonly ConcurrentQueue<Action> inbox = new ConcurrentQueue<Action>();
+        readonly ConcurrentQueue<string> eventQueue = new ConcurrentQueue<string>();
+        readonly ConcurrentQueue<string> hmdRaw = new ConcurrentQueue<string>();
+        readonly RateLimiter limiter = new RateLimiter();
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        readonly SystemSampler sys = new SystemSampler();
+        readonly NetSampler net = new NetSampler();
+        readonly Nvml nvml = new Nvml();
+        GpuSampler gpu;
+        CpuClock cpuClock;
+        readonly MetricsAggregator agg = new MetricsAggregator();
+        readonly StreamerSource[] streamers = StreamerRegistry.All();
+        volatile StreamerSource streamer;
+        readonly OpenVrBaseline openvr = new OpenVrBaseline();
+        DateTime lastStreamerCheckUtc = DateTime.MinValue, vrSinceUtc = DateTime.MinValue;
+        List<ProcInfo> lastSnap;
+        string encoderConfig;   // last encoder settings reported by the streamer (an event when they change)
+        readonly Pinger pinger;
+        readonly ProcessWatcher procs;
+        readonly SettingsWatcher settings;
+        readonly EventWatchers evw;
+        readonly DumpWatcher dumps;
+        readonly AdbCollector adb;
+        readonly Queue<string> eventRing = new Queue<string>();
+        readonly Queue<string> metricRing = new Queue<string>();
+        readonly List<Pending> pending = new List<Pending>();
+        readonly Dictionary<string, DateTime> lastIncident = new Dictionary<string, DateTime>();
+        readonly Queue<double> txWindow = new Queue<double>();
+        readonly object tickLock = new object();
+
+        Session session;
+        Thread thread;
+        volatile bool stopping;
+        EventWaitHandle stopSignal;
+        DateTime lastTickUtc = DateTime.MinValue, vrGoneSinceUtc = DateTime.MinValue, lastHeadsetUtc = DateTime.MinValue;
+        DateTime lastProcListUtc = DateTime.MinValue, lastRetentionUtc = DateTime.MinValue;
+        long ticks;
+        bool firstTick = true;
+        double prevFps = double.NaN, lastFps = double.NaN, lastPing = double.NaN;
+        volatile IPAddress headsetIp;
+
+        public volatile string Status = "starting";
+        public volatile string CurrentSessionDir;
+        public volatile bool StopRequested;
+        public DateTime LastIncidentLocal = DateTime.MinValue;
+
+        public Core(Config cfg)
+        {
+            Cfg = cfg;
+            DataDir = cfg.DataDir;
+            SteamDir = FindSteam();
+            pinger = new Pinger(cfg.PingHz);
+            procs = new ProcessWatcher(this, cfg.Watch);
+            settings = new SettingsWatcher(this);
+            evw = new EventWatchers(this);
+            // With "auto" any streamer may show up, so every streamer's crash folder is watched.
+            dumps = new DumpWatcher(this, streamers.Where(x => cfg.Streamer == "auto" || x.Id == cfg.Streamer).SelectMany(x => x.CrashFolders));
+            if (cfg.Adb != "off") adb = new AdbCollector(this, cfg.AdbPath, cfg.AdbWifi);
+
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            Sources.Add(new LogSource("vrserver", Path.Combine(SteamDir, @"logs\vrserver.txt"), Parsers.SteamVr) { KeepRaw = Parsers.SteamRaw });
+            Sources.Add(new LogSource("vrcompositor", Path.Combine(SteamDir, @"logs\vrcompositor.txt"), Parsers.SteamVr));
+            Sources.Add(new LogSource("vrchat", Path.Combine(profile, @"AppData\LocalLow\VRChat\VRChat"), "output_log_*.txt", Parsers.VrChat)
+            {
+                KeepRaw = Parsers.VrChatRaw
+            });
+        }
+
+        public static string FindSteam()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                {
+                    string p = k != null ? k.GetValue("SteamPath") as string : null;
+                    if (!string.IsNullOrEmpty(p) && Directory.Exists(p)) return Path.GetFullPath(p.Replace('/', '\\'));
+                }
+            }
+            catch { }
+            return @"C:\Program Files (x86)\Steam";
+        }
+
+        public IPAddress HeadsetIp { get { return headsetIp; } }
+        public StreamerSource Streamer { get { return streamer; } }
+        public SettingsWatcher Settings { get { return settings; } }
+        public OpenVrBaseline OpenVr { get { return openvr; } }
+
+        // ------------------------------------------------------------------ streamer source
+
+        /// <summary>Makes another streamer source the active one: its logs, settings files and process roles.</summary>
+        public void SelectStreamer(StreamerSource next, string why)
+        {
+            var old = streamer;
+            if (next == null || next == old) return;
+            if (old != null)
+            {
+                try { old.Detach(); } catch (Exception ex) { Log.Error("streamer detach failed: " + old.Id, ex); }
+                foreach (var l in old.Logs) { Sources.Remove(l); l.Raw = null; }
+                foreach (var f in old.SettingsFiles) settings.Remove(f.Key);
+            }
+            streamer = next;
+            try { next.Attach(this); } catch (Exception ex) { Log.Error("streamer attach failed: " + next.Id, ex); }
+            foreach (var f in next.SettingsFiles) settings.Add(f.Key, f.Value);
+            settings.Check();
+            foreach (var l in next.Logs)
+            {
+                Sources.Add(l);
+                if (session != null) l.Raw = session.RawWriter(l.Id);
+            }
+            sys.StreamerExe = next.PcExe;
+            sys.EncoderExe = next.EncoderExe;
+            encoderConfig = null;
+            Log.Info("streamer: " + next.Name + " (" + why + ")");
+            if (old == null && next.Id == "none" && Cfg.Streamer == "auto") return;   // nothing to tell before anything streams
+            Emit("logger", "streamer", "info", "streamer: " + next.Name + " (" + why + ")", null, 10, null, "streamer", next.Id, "was", old != null ? old.Id : null);
+            if (session != null)
+            {
+                session.StreamerId = next.Id;
+                foreach (var f in next.SettingsFiles)
+                    session.WriteSnapshot(f.Key + "_settings.json", settings.RawText(f.Key));
+                if (old != null) next.OnSessionStart(true);
+                RefreshStatic(session);
+            }
+        }
+
+        void ChooseStreamer(List<ProcInfo> snap, DateTime utc)
+        {
+            if (streamer != null && (utc - lastStreamerCheckUtc).TotalSeconds < 5) return;
+            lastStreamerCheckUtc = utc;
+            var next = StreamerRegistry.Choose(Cfg.Streamer, streamers, snap, openvr.Connected ? openvr.HmdSystem : null);
+            if (next == streamer) return;
+            // While SteamVR runs, "auto" does not fall back to none just because the streamer's process blinked.
+            if (Cfg.Streamer == "auto" && next.Id == "none" && streamer != null && session != null) return;
+            SelectStreamer(next, Cfg.Streamer == "auto" ? "detected" : "config.ini");
+        }
+
+        /// <summary>A row interval set by a streamer (NewLink's settings.ini); applies without a restart.</summary>
+        public void SetSampleSec(int sec, string by)
+        {
+            if (sec == agg.SampleSec) return;
+            int was = agg.SampleSec;
+            if (session != null) WriteAggregated(session, agg.Flush());
+            agg.SampleSec = sec;
+            Log.Info("metrics rows every " + agg.SampleSec + " s (was " + was + ", set by " + by + ")");
+            Emit("logger", "sample_interval", "info", "metrics rows every " + agg.SampleSec + " s", null, 10, null, "sample_sec", agg.SampleSec, "by", by);
+        }
+
+        void RefreshStatic(Session s)
+        {
+            if (s == null) return;
+            try
+            {
+                string patched;
+                s.StaticJson = CollectStatic(s.MidSession, out patched);
+                s.WriteSessionJson(null, null);
+            }
+            catch (Exception ex) { Log.ErrorOnce("static", "session.json refresh failed", ex); }
+        }
+
+        // ------------------------------------------------------------------ lifecycle
+
+        public void Start()
+        {
+            Parsers.C = this;
+            Log.Info("VR Performance Logger " + Version + " starting, data in " + DataDir + ", Steam in " + SteamDir);
+            try { stopSignal = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\VRPerformanceLogger.Stop"); }
+            catch (Exception ex) { Log.Error("stop signal unavailable", ex); }
+            Log.Info(nvml.Init() ? "NVML: " + nvml.Name + ", driver " + nvml.Driver : "NVML not available (no NVIDIA GPU or driver)");
+            try { gpu = new GpuSampler(); Log.Info("GPUs: " + gpu.Describe()); }
+            catch (Exception ex) { Log.Error("GPU detection failed", ex); }
+            try { cpuClock = new CpuClock(); } catch (Exception ex) { Log.Error("CPU clock counter failed", ex); }
+            agg.SampleSec = Cfg.SampleSec;
+            Log.Info("metrics rows every " + agg.SampleSec + " s");
+            IPAddress ip;
+            if (Cfg.HeadsetIp != "auto" && IPAddress.TryParse(Cfg.HeadsetIp, out ip)) headsetIp = ip;
+            else headsetIp = LoadHeadsetIp();
+            pinger.Target = headsetIp;
+            pinger.Start();
+            if (Cfg.Streamer != "auto") SelectStreamer(StreamerRegistry.Choose(Cfg.Streamer, streamers, null, null), "config.ini");
+            evw.Start();
+            dumps.Start();
+            if (adb != null) adb.Start();
+            thread = new Thread(Loop) { IsBackground = true, Name = "core" };
+            thread.Start();
+        }
+
+        public void Stop(string reason, bool quick)
+        {
+            if (stopping) return;
+            stopping = true;
+            try { if (thread != null) thread.Join(5000); } catch { }
+            pinger.Stop();
+            if (adb != null) adb.Stop();
+            evw.Dispose();
+            dumps.Dispose();
+            lock (tickLock)
+            {
+                if (session != null) EndSession(DateTime.Now, reason, quick);
+                FlushEvents();
+                if (streamer != null) { try { streamer.Detach(); } catch { } }
+                openvr.Dispose();
+            }
+            Log.Info("stopped (" + reason + ")");
+        }
+
+        void Loop()
+        {
+            var sw = Stopwatch.StartNew();
+            long next = 0;
+            while (!stopping)
+            {
+                try { Tick(); }
+                catch (Exception ex) { Log.ErrorOnce("tick", "tick failed", ex); }
+                next += 1000;
+                long wait = next - sw.ElapsedMilliseconds;
+                if (wait > 0) Thread.Sleep((int)wait);
+                else next = sw.ElapsedMilliseconds;
+            }
+        }
+
+        // ------------------------------------------------------------------ the 1 Hz tick
+
+        void Tick()
+        {
+            lock (tickLock)
+            {
+                if (stopping) return;
+                DateTime now = DateTime.Now, utc = DateTime.UtcNow;
+                double dt = lastTickUtc == DateTime.MinValue ? 1.0 : (utc - lastTickUtc).TotalSeconds;
+                lastTickUtc = utc;
+                ticks++;
+
+                Action a;
+                while (inbox.TryDequeue(out a))
+                {
+                    try { a(); } catch (Exception ex) { Log.ErrorOnce("inbox", "posted action failed", ex); }
+                }
+
+                List<ProcInfo> snap = null;
+                try { snap = ProcessSnapshot.Take(); }
+                catch (Exception ex) { Log.ErrorOnce("snap", "process snapshot failed", ex); }
+                bool vr = false;
+                if (snap != null)
+                {
+                    procs.Update(snap);
+                    vr = snap.Any(p => string.Equals(p.Name, "vrserver.exe", StringComparison.OrdinalIgnoreCase));
+                    lastSnap = snap;
+                }
+
+                // SteamVR's frame timing: connect once SteamVR has had a few seconds to start (never starts it).
+                if (vr)
+                {
+                    if (vrSinceUtc == DateTime.MinValue) vrSinceUtc = utc;
+                    if (Cfg.OpenVr != "off" && !openvr.Connected && (utc - vrSinceUtc).TotalSeconds >= 5 && openvr.Connect(SteamDir))
+                    {
+                        Emit("openvr", "connected", "info", "SteamVR frame timing connected; headset driver " + (openvr.HmdSystem ?? "?") + ", "
+                             + (openvr.HmdMaker ?? "?") + " " + (openvr.HmdModel ?? "?"), null, 10, null,
+                             "hmd_system", openvr.HmdSystem, "hmd_model", openvr.HmdModel, "hmd_maker", openvr.HmdMaker, "display_hz", openvr.DisplayHz);
+                        lastStreamerCheckUtc = DateTime.MinValue;   // the headset's driver may tell the streamer now
+                        RefreshStatic(session);
+                    }
+                }
+                else
+                {
+                    vrSinceUtc = DateTime.MinValue;
+                    openvr.Disconnect();
+                }
+                ChooseStreamer(snap, utc);
+
+                if (vr)
+                {
+                    vrGoneSinceUtc = DateTime.MinValue;
+                    if (session == null) StartSession(now, firstTick, snap);
+                }
+                else if (session != null)
+                {
+                    if (vrGoneSinceUtc == DateTime.MinValue) vrGoneSinceUtc = utc;
+                    else if ((utc - vrGoneSinceUtc).TotalSeconds >= Cfg.SessionEndGraceSec) EndSession(now, "SteamVR closed", false);
+                }
+                firstTick = false;
+
+                try { streamer.Tick(utc); } catch (Exception ex) { Log.ErrorOnce("streamer.tick", "streamer tick failed", ex); }
+                if ((utc - lastHeadsetUtc).TotalSeconds >= 10) { lastHeadsetUtc = utc; UpdateHeadset(); }
+
+                foreach (var s in Sources)
+                {
+                    try { s.Poll(); } catch (Exception ex) { Log.ErrorOnce("poll:" + s.Id, "log poll failed: " + s.Id, ex); }
+                }
+                string hl;
+                while (hmdRaw.TryDequeue(out hl)) if (session != null) session.RawWriter("hmd").WriteLine(hl);
+
+                if (ticks % 2 == 0) settings.Check();
+
+                var row = new Dictionary<string, double>();
+                Acc.DrainInto(row);   // always drained, so counters do not pile up between sessions
+                if (session != null)
+                {
+                    var gpuByPid = nvml.ProcessUtil();
+                    sys.Sample(snap, dt, row, gpuByPid);
+                    if (sys.OtherEncoders.Length > 0)
+                        Emit("detector", "encoder_shared", "warning", "other programs use the GPU video encoder: " + string.Join(", ", sys.OtherEncoders),
+                             null, 1, null, "processes", sys.OtherEncoders);
+                    nvml.Sample(row);
+                    net.Sample(row, dt);
+                    pinger.Drain(row);
+                    lock (state) foreach (var kv in state) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
+                    lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 12 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
+                    try { streamer.Fill(row, utc); } catch (Exception ex) { Log.ErrorOnce("streamer.fill", "streamer values failed", ex); }
+                    if (!openvr.Fill(row))
+                        Emit("openvr", "quit", "info", "SteamVR asked its applications to quit: frame timing closed", null, 10, null);
+                    EncoderConfigEvent(row);
+                    // The streamer tells whether pictures go to the headset; without that, frames SteamVR's compositor shows.
+                    bool? said = null;
+                    try { said = streamer.IsStreaming(row); } catch (Exception ex) { Log.ErrorOnce("streamer.streaming", "streamer state failed", ex); }
+                    double shownByCompositor;
+                    row["streaming"] = (said ?? (row.TryGetValue("vr_fps", out shownByCompositor) && shownByCompositor > 0)) ? 1 : 0;
+                    row["span_s"] = 1;
+                    string line = Columns.Line(now, row);
+                    session.Observe(row);
+                    Ring(metricRing, line, 180);   // incidents keep the 1 s detail whatever sample_sec is
+                    DateTime rowStart;
+                    WriteAggregated(session, agg.Add(now, row, out rowStart));
+                    Detect(row);
+                    if ((utc - lastProcListUtc).TotalMinutes >= 5)
+                    {
+                        lastProcListUtc = utc;
+                        session.WriteSnapshot("processes_" + now.ToString("HHmmss") + ".txt", ProcessList(snap));
+                    }
+                    double v;
+                    lastFps = row.TryGetValue("drv_fps", out v) || row.TryGetValue("vr_fps", out v) ? v : lastFps;
+                    lastPing = row.TryGetValue("ping_avg", out v) ? v : double.NaN;
+                }
+                else
+                {
+                    sys.Sample(snap, dt, new Dictionary<string, double>(), null);   // keeps CPU deltas warm
+                    pinger.Drain(new Dictionary<string, double>());
+                }
+
+                FlushEvents();
+                RunPending(utc);
+                if (session != null && ticks % 5 == 0) session.Flush();
+                if ((utc - lastRetentionUtc).TotalHours >= 1)
+                {
+                    lastRetentionUtc = utc;
+                    try { Retention.Run(DataDir, Cfg.RetentionDays, Cfg.MaxTotalMB, session != null ? session.Dir : null); }
+                    catch (Exception ex) { Log.ErrorOnce("retention", "retention failed", ex); }
+                }
+                if (stopSignal != null && stopSignal.WaitOne(0)) StopRequested = true;
+                UpdateStatus(now);
+            }
+        }
+
+        /// <summary>Writes a combined row, time-stamped at the middle of the seconds it covers.</summary>
+        void WriteAggregated(Session s, Dictionary<string, double> row)
+        {
+            if (s == null || row == null) return;
+            double span;
+            row.TryGetValue("span_s", out span);
+            s.WriteMetricsLine(Columns.Line(agg.LastStart.AddSeconds(Math.Max(0, span - 1) / 2.0), row));
+        }
+
+        void UpdateStatus(DateTime now)
+        {
+            if (session == null) { Status = "idle, waiting for SteamVR"; return; }
+            var sb = new StringBuilder("recording " + (int)(now - session.Start).TotalMinutes + " min");
+            if (streamer != null && streamer.Id != "none") sb.Append(", " + streamer.Name);
+            if (!double.IsNaN(lastPing)) sb.Append(", ping " + Fmt.Num(Math.Round(lastPing)) + " ms");
+            Status = sb.ToString();
+        }
+
+        // ------------------------------------------------------------------ sessions
+
+        void StartSession(DateTime now, bool mid, List<ProcInfo> snap)
+        {
+            try
+            {
+                var s = new Session(DataDir, now, mid) { StreamerId = streamer != null ? streamer.Id : "" };
+                agg.Reset();
+                settings.Check();
+                s.SteamAtStart = settings.Current("steamvr");
+                s.WriteSnapshot("steamvr.vrsettings", settings.RawText("steamvr"));
+                if (streamer != null)
+                    foreach (var f in streamer.SettingsFiles) s.WriteSnapshot(f.Key + "_settings.json", settings.RawText(f.Key));
+                s.WriteSnapshot("processes_start.txt", ProcessList(snap));
+                UpdateHeadset();
+                string patched;
+                s.StaticJson = CollectStatic(mid, out patched);
+                s.PatchedFlag = patched;
+                s.WriteSessionJson(null, null);
+                foreach (var src in Sources)
+                {
+                    var w = s.RawWriter(src.Id);
+                    string ctx = null;
+                    try { ctx = src.ReadTailFiltered(256 * 1024); } catch { }
+                    if (!string.IsNullOrEmpty(ctx))
+                    {
+                        w.WriteLine("#### context: up to 256 KB written before the recording started ####");
+                        w.Write(ctx);
+                        w.WriteLine("#### recording starts " + Fmt.Ts(now) + " ####");
+                    }
+                    src.Raw = w;
+                }
+                session = s;
+                CurrentSessionDir = s.Dir;
+                if (snap != null && snap.Any(p => string.Equals(p.Name, "VRChat.exe", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var vrc = Sources.FirstOrDefault(x => x.Id == "vrchat");
+                    try { if (vrc != null) Parsers.ReplayVrChat(vrc.ReadTail(16 << 20)); }
+                    catch (Exception ex) { Log.ErrorOnce("vrcreplay", "VRChat log replay failed", ex); }
+                }
+                try { if (streamer != null) streamer.OnSessionStart(mid); }
+                catch (Exception ex) { Log.ErrorOnce("streamer.start", "streamer session start failed", ex); }
+                net.Reset();
+                txWindow.Clear();
+                prevFps = double.NaN;
+                pinger.Enabled = true;
+                if (adb != null) adb.Active = true;
+                Emit("logger", "session_start", "info", mid ? "recording started while SteamVR was already running" : "SteamVR started, recording",
+                     null, 60, null, "dir", s.Dir, "logger_version", Version);
+                Log.Info("session started: " + s.Dir);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("session start failed", ex);
+                session = null;
+                CurrentSessionDir = null;
+            }
+        }
+
+        void EndSession(DateTime now, string reason, bool quick)
+        {
+            var s = session;
+            if (s == null) return;
+            Emit("logger", "session_end", "info", "recording stopped: " + reason, null, 60, null, "duration_min", Math.Round((now - s.Start).TotalMinutes, 1));
+            FlushEvents();
+            foreach (var src in Sources) src.Raw = null;
+            pinger.Enabled = false;
+            if (adb != null) adb.Active = false;
+            WriteAggregated(s, agg.Flush());
+            if (streamer != null)
+            {
+                s.StreamerId = streamer.Id;
+                try { streamer.IndexCells(s.SteamAtStart, s.StreamerCells); } catch (Exception ex) { Log.ErrorOnce("streamer.index", "streamer settings failed", ex); }
+            }
+            try { string p; s.StaticJson = CollectStatic(s.MidSession, out p); } catch { }
+            session = null;
+            CurrentSessionDir = null;
+            try { s.Close(now, reason, DataDir, quick); }
+            catch (Exception ex) { Log.Error("session close failed", ex); }
+            Log.Info("session ended (" + reason + "): " + s.Dir);
+        }
+
+        // ------------------------------------------------------------------ events
+
+        public void Emit(string src, string kind, string level, string msg, string loc, int perMinute, string logTs, params object[] extra)
+        {
+            int suppressed;
+            if (!limiter.Allow(src + "|" + kind, perMinute, clock.ElapsedMilliseconds, out suppressed)) return;
+            var kv = new List<object>(20) { "t", Fmt.Ts(DateTime.Now), "src", src, "kind", kind, "lvl", level, "msg", Fmt.Trunc(msg, 2000), "loc", loc, "lt", logTs };
+            if (suppressed > 0) { kv.Add("suppressed"); kv.Add(suppressed); }
+            if (extra != null) kv.AddRange(extra);
+            eventQueue.Enqueue(Json.Obj(kv.ToArray()));
+        }
+
+        void FlushEvents()
+        {
+            List<string> background = null;
+            string e;
+            while (eventQueue.TryDequeue(out e))
+            {
+                Ring(eventRing, e, 200);
+                if (session != null) session.WriteEvent(e);
+                else (background ?? (background = new List<string>())).Add(e);
+            }
+            if (background == null) return;
+            try
+            {
+                string dir = Path.Combine(DataDir, "background");
+                Directory.CreateDirectory(dir);
+                File.AppendAllLines(Path.Combine(dir, "events_" + DateTime.Now.ToString("yyyyMMdd") + ".jsonl"), background, new UTF8Encoding(false));
+            }
+            catch (Exception ex) { Log.ErrorOnce("bg", "background events write failed", ex); }
+        }
+
+        static void Ring(Queue<string> q, string item, int max)
+        {
+            q.Enqueue(item);
+            while (q.Count > max) q.Dequeue();
+        }
+
+        public void Post(Action a) { inbox.Enqueue(a); }
+
+        public void After(double seconds, Action a) { pending.Add(new Pending { DueUtc = DateTime.UtcNow.AddSeconds(seconds), Run = a }); }
+
+        void RunPending(DateTime utc)
+        {
+            var due = pending.Where(p => p.DueUtc <= utc).ToList();
+            foreach (var p in due)
+            {
+                pending.Remove(p);
+                try { p.Run(); } catch (Exception ex) { Log.ErrorOnce("pending", "delayed action failed", ex); }
+            }
+        }
+
+        // ------------------------------------------------------------------ state shared with parsers
+
+        public void SetState(string k, double v) { lock (state) state[k] = v; }
+
+        public double GetState(string k, double def)
+        {
+            lock (state) { double v; return state.TryGetValue(k, out v) ? v : def; }
+        }
+
+        public void SetFresh(string k, double v)
+        {
+            if (double.IsNaN(v)) return;
+            lock (fresh) fresh[k] = new KeyValuePair<DateTime, double>(DateTime.UtcNow, v);
+        }
+
+        public string DumpState()
+        {
+            lock (state) return string.Join(", ", state.Select(kv => kv.Key + "=" + Fmt.Num(kv.Value)));
+        }
+
+        public List<string> DrainEventsForTest()
+        {
+            var l = new List<string>();
+            string e;
+            while (eventQueue.TryDequeue(out e)) l.Add(e);
+            return l;
+        }
+
+        public void OnWorld(string world)
+        {
+            var s = session;
+            if (s != null && (s.Worlds.Count == 0 || s.Worlds[s.Worlds.Count - 1] != world)) s.Worlds.Add(world);
+        }
+
+        public void OnHmdLine(string line)
+        {
+            hmdRaw.Enqueue(line);
+            Parsers.HmdLine(line, streamer);
+        }
+
+        // ------------------------------------------------------------------ watchers callbacks
+
+        public void OnProcessStart(string name, int pid, bool main, string parentName, int parentPid)
+        {
+            Emit("process", "start", "info", name + " started", null, 120, null, "name", name, "pid", pid, "main", main, "parent", parentName, "parent_pid", parentPid);
+            if (session != null && streamer != null) streamer.OnProcessStart(name, main);
+        }
+
+        public void OnProcessExit(string name, int pid, bool main, long? code, TimeSpan life)
+        {
+            bool crash = ExitCodes.IsCrash(code);
+            Emit("process", "exit", crash ? "error" : "info", name + " exited: " + ExitCodes.Describe(code), null, 120, null,
+                 "name", name, "pid", pid, "main", main, "code", ExitCodes.Hex(code), "lifetime_s", Math.Round(life.TotalSeconds));
+            if (stopping) return;
+            if (crash && session != null) session.Crashes++;
+            string key = name.ToLowerInvariant();
+            if (key == "vrchat" && main) lock (state) state.Remove("vrc_players");
+            var st = streamer;
+            bool streamerProc = st != null && st.KeyProcesses.Contains(key);
+            if (!(KeyProcs.Contains(key) || streamerProc) || (!main && !crash)) return;
+            string detail = Json.Obj("process", name, "pid", pid, "main", main, "exit_code", ExitCodes.Hex(code), "meaning", ExitCodes.Describe(code),
+                                     "lifetime_s", Math.Round(life.TotalSeconds));
+            if (crash) { QueueIncident("crash_" + Fmt.SafeName(key), detail, 5); return; }
+            if (streamerProc && st.OnProcessExit(key, main, code, detail)) return;
+            if (code.HasValue && code.Value != 0) QueueIncident("exit_" + Fmt.SafeName(key), detail, 5);
+        }
+
+        /// <summary>Called on an event-log thread.</summary>
+        public void OnWindowsEvent(string log, string provider, int id, string lvl, string msg, DateTime? time)
+        {
+            Emit("windows", provider + "/" + id, lvl, msg, log, 10, time.HasValue ? Fmt.Ts(time.Value) : null);
+            string lower = msg.ToLowerInvariant();
+            string kind = null;
+            if (log == "Application" && (id == 1000 || id == 1001 || id == 1002))
+            {
+                var st = streamer;
+                foreach (string n in KeyExeNames.Concat(st != null ? st.KeyProcesses.Select(x => x + ".exe") : new string[0]))
+                    if (lower.Contains(n)) { kind = (id == 1002 ? "hang_" : "app_error_") + Fmt.SafeName(n.Replace(".exe", "")); break; }
+            }
+            else if (GpuDriverProviders.Contains(provider) || (provider == "Display" && id == 4101)) kind = "gpu_driver_reset";
+            else if (provider.IndexOf("WHEA", StringComparison.OrdinalIgnoreCase) >= 0) kind = "hardware_error";
+            else if (provider == "Microsoft-Windows-Kernel-Power" && id == 41) kind = "unexpected_reboot";
+            if (kind == null) return;
+            string k = kind;
+            string detail = Json.Obj("log", log, "provider", provider, "id", id, "message", Fmt.Trunc(msg, 1500));
+            Post(() => QueueIncident(k, detail, 3));
+        }
+
+        public void OnCrashFile(string path)
+        {
+            long size = -1;
+            try { size = new FileInfo(path).Length; } catch { }
+            Emit("crashdump", "new_file", "error", "new crash file: " + path, null, 30, null, "path", path, "size", size);
+            if (path.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".mdmp", StringComparison.OrdinalIgnoreCase))
+                QueueIncident("crash_dump", Json.Obj("path", path, "size", size), 5);
+        }
+
+        public void OnSettingsChanged(string id, List<string> changes, string text)
+        {
+            Emit("settings", id + "_changed", "info", Fmt.Trunc(string.Join("; ", changes.Take(40)), 1900), null, 30, null, "changes", changes);
+            if (session == null) return;
+            session.SettingsChanges++;
+            session.WriteSnapshot(id == "steamvr" ? "steamvr_" + DateTime.Now.ToString("HHmmss") + ".vrsettings"
+                                                  : id + "_settings_" + DateTime.Now.ToString("HHmmss") + ".json", text);
+        }
+
+        /// <summary>From the tray menu or the hotkey (UI thread).</summary>
+        public void Mark(string source)
+        {
+            Post(() =>
+            {
+                Emit("user", "mark", "warning", "issue marked by the user (" + source + ")", null, 600, null);
+                QueueIncident("user_mark", Json.Obj("source", source), 3);
+            });
+        }
+
+        /// <summary>An event when the streamer encodes with other settings (size, frame rate, codec).</summary>
+        void EncoderConfigEvent(Dictionary<string, double> row)
+        {
+            double w, fps, codec, kbps;
+            if (!row.TryGetValue("enc_cfg_w", out w) || !row.TryGetValue("enc_cfg_fps", out fps) || !row.TryGetValue("enc_cfg_codec", out codec)) return;
+            string cfg = w + "/" + fps + "/" + codec;
+            if (cfg == encoderConfig) return;
+            encoderConfig = cfg;
+            row.TryGetValue("enc_cfg_kbps", out kbps);
+            Emit(streamer != null ? streamer.Id : "streamer", "encoder_config", "info", "eye stream encoder: " + (codec == 2 ? "HEVC" : codec == 1 ? "H.264" : codec == 3 ? "AV1" : "codec " + codec)
+                 + " " + w + "x" + w + ", " + fps + " fps, " + Fmt.Num(kbps) + " kb/s per eye", null, 30, null,
+                 "width", w, "fps", fps, "codec", codec, "kbps_per_eye", kbps);
+        }
+
+        // ------------------------------------------------------------------ detectors and incidents
+
+        void Detect(Dictionary<string, double> row)
+        {
+            // The streamer's frame rate, else the one SteamVR's compositor shows (any streamer).
+            double fps = Get(row, "drv_fps");
+            if (double.IsNaN(fps)) fps = Get(row, "vr_fps");
+            double streaming = Get(row, "streaming"), tx = Get(row, "net_tx_mbps");
+            double loss = Get(row, "ping_loss"), pmax = Get(row, "ping_max"), gap = Get(row, "pose_gap_ms");
+            double medPrev = Stats.Median(txWindow);
+            int windowCount = txWindow.Count;
+            if (!double.IsNaN(tx)) { txWindow.Enqueue(tx); while (txWindow.Count > 10) txWindow.Dequeue(); }
+            if (streaming == 1)
+            {
+                var why = new List<string>();
+                if (windowCount >= 6 && medPrev > 20 && !double.IsNaN(tx) && tx < 0.2 * medPrev)
+                    why.Add("network throughput fell from " + Fmt.Num(medPrev) + " to " + Fmt.Num(tx) + " Mb/s");
+                if (loss >= 3) why.Add("headset missed " + Fmt.Num(loss) + " pings in one second");
+                if (gap >= 250) why.Add("headset pose updates stalled for " + Fmt.Num(gap) + " ms");
+                if (!double.IsNaN(prevFps) && prevFps >= 30 && !double.IsNaN(fps) && fps < 5)
+                    why.Add("SteamVR frame rate fell from " + Fmt.Num(prevFps) + " to " + Fmt.Num(fps));
+                if (why.Count > 0)
+                {
+                    string w = string.Join("; ", why);
+                    Emit("detector", "freeze_suspect", "warning", w, null, 12, null, "net_tx_mbps", tx, "tx_median_10s", medPrev,
+                         "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps);
+                    if (session != null) session.FreezeSuspects++;
+                    QueueIncident("freeze_suspect", Json.Obj("why", w, "net_tx_mbps", tx, "tx_median_10s", medPrev, "ping_loss", loss,
+                                                             "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps), 5);
+                }
+                if (pmax >= 60)
+                {
+                    if (session != null) session.PingSpikes++;
+                    Emit("detector", "ping_spike", "warning", "ping peaked at " + Fmt.Num(pmax) + " ms", null, 6, null, "ping_max", pmax, "ping_loss", loss);
+                }
+            }
+            double t = Get(row, "gpu_temp");
+            double hot = gpu != null && gpu.Main != null && !double.IsNaN(gpu.Main.TempWarnC) ? Math.Min(87, gpu.Main.TempWarnC) : 87;
+            if (t >= hot) Emit("detector", "gpu_hot", "warning", "GPU at " + Fmt.Num(t) + " C", null, 2, null);
+            double ram = Get(row, "ram_free_mb");
+            if (ram < 1500) Emit("detector", "ram_low", "warning", "free RAM " + Fmt.Num(ram) + " MB", null, 2, null);
+            double vram = Get(row, "vram_mb");
+            double vramTotal = !double.IsNaN(nvml.VramTotalMB) ? nvml.VramTotalMB
+                             : gpu != null && gpu.Main != null && !gpu.Main.Integrated && gpu.Main.DedicatedMB > 0 ? gpu.Main.DedicatedMB : double.NaN;
+            if (!double.IsNaN(vramTotal) && vram > 0.95 * vramTotal)
+                Emit("detector", "vram_full", "warning", "VRAM " + Fmt.Num(vram) + " of " + Fmt.Num(Math.Round(vramTotal)) + " MB", null, 2, null);
+            if (!double.IsNaN(fps)) prevFps = fps;
+        }
+
+        static double Get(Dictionary<string, double> r, string k)
+        {
+            double v;
+            return r.TryGetValue(k, out v) ? v : double.NaN;
+        }
+
+        public void QueueIncident(string kind, string detail, int delaySec)
+        {
+            DateTime now = DateTime.Now;
+            int gap = kind == "user_mark" ? 10 : 120;
+            DateTime last;
+            if (lastIncident.TryGetValue(kind, out last) && (now - last).TotalSeconds < gap) return;
+            if (session != null && session.Incidents >= 40 && kind != "user_mark") return;
+            lastIncident[kind] = now;
+            After(delaySec, () => CaptureIncident(kind, detail, now));
+        }
+
+        void CaptureIncident(string kind, string detail, DateTime trigger)
+        {
+            try
+            {
+                DateTime now = DateTime.Now;
+                string baseDir = session != null ? Path.Combine(session.Dir, "incidents") : Path.Combine(DataDir, "background", "incidents");
+                string dir = Path.Combine(baseDir, trigger.ToString("yyyyMMdd_HHmmss") + "_" + Fmt.SafeName(kind));
+                Directory.CreateDirectory(Path.Combine(dir, "logs"));
+                FlushEvents();
+                var utf8 = new UTF8Encoding(false);
+                File.WriteAllText(Path.Combine(dir, "info.json"), Json.Obj(
+                    "kind", kind, "trigger_time", Fmt.Ts(trigger), "captured", Fmt.Ts(now), "detail", new JsonRaw(detail ?? "null"),
+                    "session", session != null ? session.Id : null, "headset_ip", headsetIp != null ? headsetIp.ToString() : null,
+                    "logger_version", Version) + "\n", utf8);
+                File.WriteAllLines(Path.Combine(dir, "events_tail.jsonl"), eventRing.ToArray(), utf8);
+                File.WriteAllLines(Path.Combine(dir, "metrics_tail.csv"), new[] { Columns.Header() }.Concat(metricRing), utf8);
+                foreach (var s in Sources)
+                {
+                    string tail = null;
+                    try { tail = s.ReadTailFiltered(300 * 1024); } catch { }
+                    if (!string.IsNullOrEmpty(tail)) File.WriteAllText(Path.Combine(dir, "logs", s.Id + ".log"), tail, utf8);
+                }
+                if (session != null) session.Incidents++;
+                LastIncidentLocal = now;
+                Emit("logger", "incident", "warning", "incident captured: " + kind, null, 30, null, "dir", dir);
+                Log.Info("incident " + kind + " -> " + dir);
+            }
+            catch (Exception ex) { Log.Error("incident capture failed", ex); }
+        }
+
+        // ------------------------------------------------------------------ headset, static info, helpers
+
+        void UpdateHeadset()
+        {
+            IPAddress found = null;
+            string peer = streamer != null ? streamer.HeadsetPeerExe : null;
+            var pp = peer != null && lastSnap != null ? lastSnap.FirstOrDefault(p => string.Equals(p.Name, peer, StringComparison.OrdinalIgnoreCase)) : null;
+            try { found = HeadsetFinder.FromProcess(pp != null ? pp.Pid : 0); }
+            catch (Exception ex) { Log.ErrorOnce("tcp", "TCP table read failed", ex); }
+            if (found == null && Cfg.HeadsetIp != "auto") IPAddress.TryParse(Cfg.HeadsetIp, out found);
+            if (found != null && !found.Equals(headsetIp))
+            {
+                headsetIp = found;
+                Emit("logger", "headset_ip", "info", "headset at " + found, null, 10, null);
+                SaveHeadsetIp(found);
+            }
+            pinger.Target = headsetIp;
+            if (net.SelectFor(headsetIp ?? IPAddress.Parse("8.8.8.8")))
+                Emit("logger", "nic", "info", "network adapter " + net.NicName + " (" + net.NicDescription + ", " + Fmt.Num(net.LinkMbps) + " Mb/s)", null, 10, null);
+        }
+
+        string StateFile { get { return Path.Combine(DataDir, "state.ini"); } }
+
+        IPAddress LoadHeadsetIp()
+        {
+            try
+            {
+                if (!File.Exists(StateFile)) return null;
+                foreach (string l in File.ReadAllLines(StateFile))
+                {
+                    IPAddress ip;
+                    if (l.StartsWith("headset_ip=") && IPAddress.TryParse(l.Substring(11).Trim(), out ip)) return ip;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        void SaveHeadsetIp(IPAddress ip)
+        {
+            try { File.WriteAllText(StateFile, "headset_ip=" + ip + "\n"); } catch { }
+        }
+
+        string CollectStatic(bool mid, out string patched)
+        {
+            patched = "";
+            var o = new List<object>();
+            try
+            {
+                const string nt = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+                string build = RegStr(Registry.LocalMachine, nt, "CurrentBuild");
+                string product = RegStr(Registry.LocalMachine, nt, "ProductName");
+                int buildNo;
+                if (int.TryParse(build, out buildNo) && buildNo >= 22000) product = product.Replace("Windows 10", "Windows 11"); // ProductName was never updated
+                string os = (product + " " + RegStr(Registry.LocalMachine, nt, "DisplayVersion") + " build " + build + "."
+                             + RegStr(Registry.LocalMachine, nt, "UBR")).Trim();
+                string cpu = RegStr(Registry.LocalMachine, @"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").Trim();
+                var ms = new Native.MEMORYSTATUSEX();
+                ms.dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.MEMORYSTATUSEX));
+                double ramGb = Native.GlobalMemoryStatusEx(ref ms) ? Math.Round(ms.ullTotalPhys / 1073741824.0, 1) : double.NaN;
+                string hags = RegStr(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode");
+                string gameMode = RegStr(Registry.CurrentUser, @"Software\Microsoft\GameBar", "AutoGameModeEnabled");
+                string scheme = RegStr(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", "ActivePowerScheme");
+                o.Add("machine");
+                o.Add(new JsonRaw(Json.Obj("os", os, "cpu", cpu, "logical_cpus", Environment.ProcessorCount, "ram_gb", ramGb,
+                    "gpu", nvml.Ok ? nvml.Name : (gpu != null && gpu.Main != null ? gpu.Main.Name : null),
+                    "gpu_driver", nvml.Ok ? nvml.Driver : (gpu != null && gpu.Main != null ? gpu.Main.Driver : null),
+                    "gpu_vendor", gpu != null && gpu.Main != null ? gpu.Main.Vendor : (nvml.Ok ? "nvidia" : null),
+                    "gpu_power_limit_w", nvml.PowerLimitW,
+                    "vram_mb", !double.IsNaN(nvml.VramTotalMB) ? nvml.VramTotalMB : (gpu != null && gpu.Main != null ? Math.Round(gpu.Main.DedicatedMB) : double.NaN),
+                    "gpus", gpu == null ? null : gpu.Adapters.Select(a => (object)new JsonRaw(Json.Obj("name", a.Name, "vendor", a.Vendor,
+                        "vendor_id", "0x" + a.VendorId.ToString("X4"), "device_id", "0x" + a.DeviceId.ToString("X4"), "integrated", a.Integrated,
+                        "dedicated_mb", Math.Round(a.DedicatedMB), "shared_mb", Math.Round(a.SharedMB), "driver", a.Driver,
+                        "temp_warning_c", a.TempWarnC))).ToList(),
+                    "cpu_base_mhz", cpuClock != null ? cpuClock.BaseMhz : double.NaN,
+                    "metrics_sample_sec", agg.SampleSec,
+                    "nic", net.NicName, "nic_description", net.NicDescription, "nic_link_mbps", net.LinkMbps,
+                    "hags_HwSchMode", hags, "game_mode", gameMode, "power_scheme", SchemeName(scheme))));
+
+                patched = "";
+                var st = streamer;
+                var steamSettings = settings.Current("steamvr");
+                string extra = null, summary = null;
+                if (st != null)
+                {
+                    try { extra = st.StaticFields(steamSettings); summary = st.StreamSummary(steamSettings); }
+                    catch (Exception ex) { Log.ErrorOnce("streamer.static", "streamer static info failed", ex); }
+                }
+                string so = Json.Obj("id", st != null ? st.Id : "none", "name", st != null ? st.Name : "none", "setting", Cfg.Streamer, "stream", summary,
+                    "hmd_system", openvr.HmdSystem, "hmd_maker", openvr.HmdMaker, "hmd_model", openvr.HmdModel, "display_hz", openvr.DisplayHz,
+                    "openvr", Cfg.OpenVr == "off" ? "off" : openvr.Status);
+                if (!string.IsNullOrEmpty(extra)) so = so.Substring(0, so.Length - 1) + "," + extra + "}";
+                o.Add("streamer");
+                o.Add(new JsonRaw(so));
+                o.Add("steamvr");
+                o.Add(new JsonRaw(Json.Obj("version", FirstLine(Path.Combine(SteamDir, @"steamapps\common\SteamVR\bin\version.txt")),
+                    "settings", settings.Current("steamvr"))));
+                o.Add("headset_ip"); o.Add(headsetIp != null ? headsetIp.ToString() : null);
+                o.Add("watched_processes"); o.Add(procs.Running());
+                o.Add("adb"); o.Add(adb != null ? adb.Status : "off");
+            }
+            catch (Exception ex) { Log.Error("static info failed", ex); }
+            return Json.Obj(o.ToArray());
+        }
+
+        static string SchemeName(string guid)
+        {
+            if (string.IsNullOrEmpty(guid)) return null;
+            switch (guid.ToLowerInvariant())
+            {
+                case "381b4222-f694-41f0-9685-ff5bb260df2e": return "Balanced (" + guid + ")";
+                case "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c": return "High performance (" + guid + ")";
+                case "a1841308-3541-4fab-bc81-f71556f20b4a": return "Power saver (" + guid + ")";
+                case "e9a42b02-d5df-448d-aa00-03f14749eb61": return "Ultimate performance (" + guid + ")";
+            }
+            return guid;
+        }
+
+        static string RegStr(RegistryKey root, string path, string name)
+        {
+            try
+            {
+                using (var k = root.OpenSubKey(path))
+                {
+                    object v = k != null ? k.GetValue(name) : null;
+                    return v == null ? "" : Convert.ToString(v, Fmt.Inv);
+                }
+            }
+            catch { return ""; }
+        }
+
+        static string FirstLine(string path)
+        {
+            try { return File.Exists(path) ? (File.ReadLines(path).FirstOrDefault() ?? "").Trim() : null; }
+            catch { return null; }
+        }
+
+        static string Sha256(string path)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var sha = SHA256.Create())
+                    return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+            }
+            catch { return null; }
+        }
+
+        static string ProcessList(List<ProcInfo> snap)
+        {
+            if (snap == null) return "";
+            var sb = new StringBuilder("pid\tparent\tname\tcpu_s\tworking_set_mb\tprivate_mb\thandles\tthreads\n");
+            foreach (var p in snap.OrderByDescending(x => x.PrivateBytes))
+                sb.Append(p.Pid).Append('\t').Append(p.ParentPid).Append('\t').Append(p.Name).Append('\t')
+                  .Append((p.CpuTime / 1e7).ToString("0.0", Fmt.Inv)).Append('\t').Append(p.WorkingSet / 1048576).Append('\t')
+                  .Append(p.PrivateBytes / 1048576).Append('\t').Append(p.Handles).Append('\t').Append(p.Threads).Append('\n');
+            return sb.ToString();
+        }
+    }
+}

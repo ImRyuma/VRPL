@@ -1,0 +1,215 @@
+# VR Performance Logger (VRPL)
+
+A small Windows tray app that records PC VR sessions so they can be analysed afterwards: which streaming settings hold
+up best, and what happens right before a freeze, a stutter or a crash. It works with the common PC VR streamers
+(NewLink, PICO Connect, ALVR, Virtual Desktop, Steam Link) and with wired headsets, and adds SteamVR's own frame timing,
+the GPU, CPU, memory, network and VRChat context to every session.
+
+- No administrator rights and no extra software: it is built with the C# compiler that ships with Windows
+  (.NET Framework 4.8).
+- Nothing to install on the headset. Headset statistics come from the streamer when it reports them, or over adb for
+  developers.
+- Everything stays on the PC. The session viewer is a local, read-only web page.
+
+## Use
+
+- Start **VR Performance Logger** from the Start menu. A dot appears in the notification area:
+  grey = waiting for SteamVR, green = recording, orange = an incident was captured in the last 10 minutes.
+- A session is recorded from the moment `vrserver.exe` (SteamVR) starts until it has been closed for 20 seconds.
+  Starting the logger while SteamVR already runs records from that point.
+- **Ctrl+Alt+M** (or the tray menu) marks "something went wrong now". A short sound confirms it in the headset.
+  Use it right after a freeze, a stutter or a visual glitch: the analysis starts from these marks.
+- Double-click the icon (or **Open session viewer** in its menu) to open the session viewer in the browser.
+
+### Session viewer
+
+A time chart of a session with several curves (frame rates, latency, ping, bitrate, GPU, CPU, memory, headset
+temperature and battery, players in the world...), each on its own scale, and a time cursor that shows every value and
+the events around that moment. The summary line shows the streamer and its stream settings.
+
+- Tick curves on the left; click a curve name to show its scale on the axis.
+- Wheel: zoom, drag: move, double-click: whole session, buttons: whole / 30 / 5 / 1 min around the cursor.
+- Move the mouse to read values; click to pin the cursor, Esc to release it; arrow keys move it by 1 s (Shift: 10 s).
+- Triangles above the chart mark your Ctrl+Alt+M marks, freeze alerts, incidents, crashes, settings, streamer and
+  world changes; hover for details, click to jump there.
+- A session being recorded is followed live. Texts in English, French, Japanese and Simplified Chinese.
+
+Nothing runs until the viewer is opened: the logger then starts a small read-only web server on 127.0.0.1 (random
+port, random key in the URL, Host header checked) that stops 15 minutes after the page is closed.
+`VRPerformanceLogger.exe --viewer` opens the viewer without recording (`--no-browser` writes the URL to
+`viewer-standalone.url` in the data folder instead). `--open-viewer` asks the running logger to open its viewer.
+
+## Install, build, check
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1            # add -Autostart to start it at logon
+bin\VRPerformanceLogger.exe --selftest | more
+```
+
+`install.ps1` copies the program, `viewer\`, `locales\` and a default `config.ini` (kept if one exists) to
+`%LOCALAPPDATA%\Programs\VRPerformanceLogger`, adds a Start menu shortcut and starts the logger through Explorer, so it
+does not belong to the terminal's process tree. An already running logger is asked to stop first, so it closes its
+session cleanly.
+
+`--selftest` prints what every data source gives on this PC right now (GPU, processes, SteamVR frame timing, the
+streamer it would pick, the headset IP, logs found) and then feeds known samples to every parser and streamer source.
+Its exit code is the number of failed checks (0 = all passed).
+
+For a test recording next to an installed logger, give it its own data folder (each data folder has its own instance
+lock): `VRPerformanceLogger.exe --console --duration 60 --test-mark 20 --data C:\temp\vrpl-test`.
+
+## Streamers
+
+`config.ini` `streamer = auto | newlink | pico | alvr | vd | steamlink | none` chooses the source of the stream
+values. With `auto` (the default) the logger checks every 5 seconds:
+
+1. the name of the headset's SteamVR driver (`Prop_TrackingSystemName_String`, read through OpenVR): `newlink`,
+   `pico`, `alvr`, `vrlink` (Steam Link), `virtualdesktop`;
+2. else the running programs or files: NewLink's driver or headset app wrote their live file in the last 10 s,
+   `PICO Connect.exe` / `ps_server.exe`, `ALVR Dashboard.exe` / `alvr_dashboard.exe`, `VirtualDesktop.Streamer.exe`;
+3. else `none`.
+
+A change is recorded as a `logger/streamer` event. While SteamVR runs, `auto` does not fall back to `none` because a
+streamer process restarted. Set the streamer explicitly when several are installed and the wrong one is picked (for
+example PICO's Streaming Service often keeps running in the background).
+
+| Streamer | Where its values come from | Status |
+|---|---|---|
+| **NewLink** (`newlink`) | `%LOCALAPPDATA%\NewLink\driver-live.json`, replaced once a second by NewLink's SteamVR driver; `live\newlink-headset.json` in the default data folder, written by the NewLink PC app with the NewLink headset app's values; `driver_newlink.*` in SteamVR's settings; `sample_sec` from the default data folder's `settings.ini` | complete |
+| **PICO Connect** (`pico`) | PICO Connect's own log files only: `C:\Program Files\Streaming Service\ps_server.log`, `%APPDATA%\PICO Connect\openvr_driver\driver_pico.log`, `logs\pico_connect*.log`, `logs\pico_connect_sdk.log`, `openvr_app\PICOConnect.log`; `settings.json`, `version.txt`; over adb, PICO's headset app `TryToSendStatics` lines. Formats of PICO Connect 10.6.6 / Streaming Service 2.2.4.4 | complete (nothing of PICO is shipped or loaded) |
+| **ALVR** (`alvr`) | The dashboard's local WebSocket `ws://127.0.0.1:8082/api/events` (port: `alvr_port`), read only, with the `X-ALVR` header ALVR requires: `GraphStatistics` (per frame) and `StatisticsSummary` (each second) events, and its warning and error log events | statistics complete; TODO: ALVR's `session.json` settings for `sessions.csv`, headset IP over UDP |
+| **Virtual Desktop** (`vd`) | Detection, `VirtualDesktop.Streamer.exe` CPU / memory / encoder use, its crashes, headset IP from its TCP connection. Its statistics are only shown in the headset's overlay: no documented log or local API was found | partial; TODO: stream statistics if VD ever exposes them, crash dump folder; VDXR (its OpenXR runtime) bypasses SteamVR, so such sessions are not recorded |
+| **Steam Link** (`steamlink`) | `Steam\logs\driver_vrlink.txt` (SteamVR's log format): warnings and errors become events, errors count in `drv_err`. Detected from the headset's driver name `vrlink` only, since this driver loads with every SteamVR start | partial; TODO: its stream statistics if the driver logs them during a stream (no sample was available) |
+| none (`none`) | Wired headsets and other streamers | SteamVR frame timing and everything else below |
+
+Whatever the streamer, every session also gets **SteamVR's frame timing** (`vr_*` columns, `openvr = auto`): the
+logger connects to the running SteamVR as an OpenVR *background* application. That never starts SteamVR, shows nothing,
+needs no scene application of its own and closes the connection as soon as SteamVR asks applications to quit.
+`openvr_api.dll` is loaded from the installed SteamVR runtime, so nothing of OpenVR is shipped. SteamVR lists the logger
+among its connected applications (`vrclient_VRPerformanceLogger.txt` in Steam's log folder).
+
+### Columns per source
+
+`metrics.csv` keeps one set of columns for every session, so sessions of different streamers and of older versions read
+the same. A column a source does not provide stays empty. The columns of version 1.3 come first, in the same order.
+
+| Columns | NewLink | PICO Connect | ALVR | VD | Steam Link | Any |
+|---|---|---|---|---|---|---|
+| `streaming` | driver streams or headset shows pictures | driver frame rate in the last 3 s | statistics in the last 3 s | SteamVR shows frames | SteamVR shows frames | SteamVR shows frames |
+| `drv_fps` | presented to the driver | driver `PostPresent` | `server_fps` | | | |
+| `drv_fps_avg` | | driver history average | | | | |
+| `drv_enc_fps`, `enc_wait`, `enc_skip_busy`, `enc_skip_net`, `net_queue_ms`, `drv_rtt_ms` | yes | | | | | |
+| `drv_kbps` | sent | | `bitrate_bps` | | | |
+| `enc_avg100_ms` | average encode time | 100-frame average | | | | |
+| `enc_lat_ms` | slowest encode | frame in to encoded | | | | |
+| `frame_kb` | yes | yes | | | | |
+| `enc_cfg_w`, `enc_cfg_kbps`, `enc_cfg_fps`, `enc_cfg_codec` | yes | yes (`SetEncoderParam`) | | | | |
+| `pose_rec`, `pose_gap_ms`, `dashboard`, `dash_open`, `sync_fail` | | yes | | | | |
+| `getframe_slow`, `task_delay_ms`, `audio_ovf`, `svc_err` | | yes | | | | |
+| `drv_err` | driver errors in `vrserver.txt` | driver errors | error log events | | `driver_vrlink.txt` errors | |
+| `hmd_fps`, `hmd_decode_ms`, `hmd_kbps` | headset app | adb | `client_fps`, `decoder_s` | | | adb (NewLink app) |
+| `hmd_total_ms`, `hmd_render_ms`, `hmd_encode_ms`, `hmd_transport_ms` | | adb | pipeline latency, `game_time_s`, `encoder_s`, `network_s` | | | |
+| `hmd_slack_ms`, `hmd_replaced` | headset app | | | | | |
+| `hmd_batt`, `hmd_charging` | headset app | | `battery_hmd`, `hmd_plugged` | | | adb |
+| `hmd_rssi`, `hmd_tx_link`, `hmd_rx_link`, `hmd_freq`, `hmd_batt_temp_c`, `hmd_thermal` | headset app | | | | | adb |
+| `batt_hmd`, `batt_left`, `batt_right` | | PICO Connect app | | | | |
+| `streamer_cpu`, `streamer_mb`, `streamer_enc` | `NewLink.exe` | `ps_server.exe` | (in vrserver) | `VirtualDesktop.Streamer.exe` | (in vrserver) | |
+| `vr_*` | | | | | | SteamVR frame timing |
+| everything else | | | | | | yes |
+
+The other columns are the same for every streamer:
+
+| Columns | Meaning |
+|---|---|
+| `time`, `ms`, `span_s` | local time, Unix epoch in ms (middle of the row), seconds the row covers (`sample_sec`) |
+| `vr_fps`, `vr_app_fps` | frames SteamVR's compositor timed in the second, frames the VR application submitted |
+| `vr_dropped`, `vr_mispresent`, `vr_reproj`, `vr_motion` | frames the application missed, frames presented late, frames reprojected because the application was late (CPU or GPU), frames shown with motion smoothing |
+| `vr_app_gpu_ms`, `vr_app_gpu_ms_max` | application GPU time per frame, mean and slowest frame |
+| `vr_cmp_gpu_ms`, `vr_cmp_cpu_ms`, `vr_frame_ms`, `vr_hz` | compositor GPU and CPU time, application frame interval, display refresh rate |
+| `hmd_temp_c`, `hmd_load`, `hmd_app_fps`, `hmd_stale`, `hmd_tear`, `hmd_cpu_lvl`, `hmd_gpu_lvl`, `hmd_cpu_pct`, `hmd_gpu_pct`, `hmd_ctl_left`, `hmd_ctl_right` | over adb only: Android thermal zones and load; Meta's `VrApi` line (Quest) and VIVE's `VRMetric` frame rate; controller batteries |
+| `ping_avg`, `ping_max`, `ping_loss` | ping to the headset, 4 per second |
+| `net_tx_mbps`, `net_rx_mbps`, `net_err`, `tcp_retrans`, `udp_tx_pps`, `udp_rx_err` | network adapter that reaches the headset, machine-wide TCP and UDP counters |
+| `gpu_util` ... `gpu_vendor` | GPU load, encoder and decoder load, NVENC sessions / fps / latency, temperature, power, clocks, VRAM, P-state, throttle reasons, fan, shared memory: NVML on NVIDIA, Windows (WDDM) for every vendor |
+| `cpu`, `cpu_mhz`, `ram_free_mb`, `commit_pct`, `ac_power` | CPU %, actual CPU clock, free RAM, commit charge, mains power |
+| `vrchat_*`, `vrserver_*`, `vrcomp_*`, `other_enc` | per process CPU %, private MB, GPU %, encoder %; encoder use of programs other than the streamer's encoder |
+| `vrc_players`, `vrc_err`, `vrs_spam` | players in the VRChat instance, VRChat errors, "update pose without activate" spam in `vrserver.txt` |
+
+With `sample_sec` above 1, a row combines its seconds: counters are summed, peaks keep the highest value, free memory
+and batteries the lowest, settings the last one, the rest is averaged. Freeze detection, incidents and the session
+statistics always use every second.
+
+## Configuration (`config.ini`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `streamer` | `auto` | `auto`, `newlink`, `pico`, `alvr`, `vd`, `steamlink`, `none` (see above) |
+| `openvr` | `auto` | `off` disables SteamVR's frame timing (`vr_*` columns, headset driver name for `auto`) |
+| `alvr_port` | `8082` | ALVR's `connection.web_server_port` |
+| `data_dir` | `%LOCALAPPDATA%\VRPerformanceLogger` | where sessions are stored |
+| `headset_ip` | `auto` | read from the streamer's TCP connection to the headset; set it for UDP-only streamers (Steam Link, ALVR without TCP) to get ping and adb over Wi-Fi |
+| `ping_hz` | `4` | pings per second to the headset (0 disables) |
+| `hotkey` | `Ctrl+Alt+M` | "mark an issue now" |
+| `retention_days`, `max_total_mb` | `120`, `8000` | disk budget: older sessions are deleted first |
+| `adb`, `adb_path`, `adb_wifi` | `auto`, platform-tools path, `true` | optional headset statistics over adb (developers) |
+| `session_end_grace_sec` | `20` | seconds without `vrserver.exe` before a session closes |
+| `sample_sec` | `1` | seconds per `metrics.csv` row, 1 to 30 |
+| `watch` | SteamVR, VRChat, VR tools, the streamers | processes whose start and exit are recorded |
+
+Restart the logger after a change.
+
+## What is recorded
+
+```
+sessions.csv                      one row per session: streamer, its settings, key results
+sessions\<yyyyMMdd_HHmmss>\
+  session.json                    machine, versions, streamer (static.streamer), settings, counts, statistics
+  metrics.csv                     one row every sample_sec seconds (columns above)
+  events.jsonl                    one JSON object per line: what happened, when, from which source
+  snapshots\                      SteamVR settings and the streamer's settings at start and after each change, process lists
+  raw\*.log.gz                    log lines written during the session (spam and other players' names removed)
+  incidents\<time>_<kind>\        info.json, the last 3 minutes of metrics, the last 200 events, 300 KB of every log
+background\events_<date>.jsonl    events outside sessions
+logger.log                        the logger's own log
+```
+
+An incident folder is written a few seconds after: a crash exit code of a VR or streamer process, a new crash dump, a
+display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze (throughput collapse,
+headset not answering pings, pose updates stalled for 250 ms or more, frame rate falling under 5: the streamer's, else
+SteamVR's), or a user mark.
+
+`sessions.csv` written by version 1.x gets the new columns added to its header the first time 2.0 appends a session.
+Sessions recorded by 1.x open in the viewer as before (their summary reads NewLink's settings from SteamVR's).
+
+## Privacy
+
+Everything stays in the data folder. VRChat lines that carry other players' names or IDs are kept out of the raw logs
+and events. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
+nothing is ever sent to a streamer.
+
+## Repository layout
+
+```
+src\                  the logger (C#, .NET Framework 4.8)
+src\Streamers\        one source per streamer (StreamerSource.cs: the interface and the auto choice)
+src\OpenVrBaseline.cs SteamVR's frame timing through OpenVR
+viewer\               session viewer page, served by the logger
+locales\              viewer texts (en, fr, ja, zh-CN)
+build.ps1, install.ps1, config.ini
+```
+
+Adding a streamer: derive from `StreamerSource` (detection, logs, `Fill`, `IsStreaming`, settings for
+`sessions.csv`), add it to `StreamerRegistry.All()` and `StreamerRegistry.Ids`, fill existing columns where the meaning
+matches, and add samples to the self-test.
+
+## Bundling with NewLink (plan)
+
+VRPL started inside NewLink and stays the logger NewLink uses. NewLink will later bundle a VRPL release built from this
+repository, installed with `streamer = newlink` in its `config.ini`, instead of keeping its own copy of the code:
+
+- NewLink keeps writing `driver-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`) as today; the
+  NewLink source reads them unchanged.
+- NewLink keeps starting `--viewer` / `--open-viewer` and embedding the viewer page; the data folder, the executable name
+  and the named events (`Local\VRPerformanceLogger.*`) stay the same, so a standalone install and NewLink's bundle are
+  the same program and share sessions.
+- A NewLink release pins a VRPL version; changes to the NewLink files' formats are made in both repositories together.

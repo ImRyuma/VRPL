@@ -1,0 +1,398 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+
+namespace VRPerformanceLogger
+{
+    /// <summary>Metrics columns, one row every sample_sec seconds (1 by default) while a session records.</summary>
+    internal static class Columns
+    {
+        public static readonly string[] Names =
+        {
+            // seconds this row covers (sample_sec); values are averaged over them, counters summed, peaks kept
+            "span_s",
+            // PC-side streaming, from the active streamer (Streamers\*.cs): each fills what it knows, the others stay empty
+            "streaming", "drv_fps", "drv_fps_min", "drv_fps_avg", "dashboard", "dash_open", "pose_rec", "pose_gap_ms", "sync_fail",
+            "enc_avg100_ms", "enc_lat_ms", "frame_kb", "enc_cfg_w", "enc_cfg_kbps", "enc_cfg_fps", "enc_cfg_codec", "getframe_slow", "task_delay_ms", "audio_ovf", "svc_err", "drv_err",
+            "drv_enc_fps", "drv_kbps", "enc_wait", "enc_skip_busy", "enc_skip_net", "net_queue_ms", "drv_rtt_ms",
+            // headset: from the streamer (NewLink headset app, ALVR, PICO over adb), or over adb when it reaches the headset
+            "hmd_kbps", "hmd_fps", "hmd_total_ms", "hmd_render_ms", "hmd_encode_ms", "hmd_decode_ms", "hmd_transport_ms", "hmd_slack_ms", "hmd_replaced",
+            "hmd_rssi", "hmd_tx_link", "hmd_rx_link", "hmd_freq", "hmd_temp_c", "hmd_batt_temp_c", "hmd_batt", "hmd_charging", "hmd_load",
+            // any Android headset over adb: thermal status (0 none ... 6 shutdown), and the runtime's own frame statistics
+            // (Meta VrApi, VIVE Wave / OpenXR): app frame rate, stale frames, tears, CPU / GPU levels, controller batteries
+            "hmd_thermal", "hmd_app_fps", "hmd_stale", "hmd_tear", "hmd_cpu_lvl", "hmd_gpu_lvl", "hmd_cpu_pct", "hmd_gpu_pct", "hmd_ctl_left", "hmd_ctl_right",
+            // batteries reported to PICO Connect
+            "batt_hmd", "batt_left", "batt_right",
+            // network
+            "ping_avg", "ping_max", "ping_loss", "net_tx_mbps", "net_rx_mbps", "net_err", "tcp_retrans", "udp_tx_pps", "udp_rx_err",
+            // GPU: NVML on NVIDIA; Windows' WDDM data for every vendor fills what NVML does not give (AMD, Intel...)
+            "gpu_util", "gpu_mem_util", "enc_util", "dec_util", "nvenc_sess", "nvenc_fps", "nvenc_lat_us", "gpu_temp", "gpu_w",
+            "gpu_clk", "mem_clk", "vram_mb", "pstate", "throttle", "gpu_fan_rpm", "gpu_pwr_pct", "gpu_shared_mb", "gpu_vendor",
+            // system
+            "cpu", "cpu_mhz", "ram_free_mb", "commit_pct", "ac_power",
+            // processes (CPU % of the whole machine, private memory MB, GPU % when the driver reports it)
+            "vrchat_cpu", "vrchat_mb", "vrchat_gpu", "vrserver_cpu", "vrserver_mb", "vrcomp_cpu", "vrcomp_mb", "vrcomp_gpu",
+            "vrserver_enc", "other_enc",
+            // VRChat and SteamVR log context
+            "vrc_players", "vrc_err", "vrs_spam",
+            // the active streamer's own PC process (CPU %, private MB, encoder %), when it is not SteamVR's server
+            "streamer_cpu", "streamer_mb", "streamer_enc",
+            // SteamVR's compositor, for every streamer (OpenVrBaseline): frames shown and submitted per second, dropped,
+            // mispresented, reprojected and motion-smoothed frames, application GPU time (mean, worst frame), compositor
+            // GPU and CPU time, application frame interval, display refresh rate
+            "vr_fps", "vr_app_fps", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion", "vr_app_gpu_ms", "vr_app_gpu_ms_max",
+            "vr_cmp_gpu_ms", "vr_cmp_cpu_ms", "vr_frame_ms", "vr_hz"
+        };
+
+        /// <summary>Counters default to 0 instead of empty.</summary>
+        public static readonly HashSet<string> Counters = new HashSet<string>
+        {
+            "dash_open", "pose_rec", "sync_fail", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "vrs_spam"
+        };
+
+        /// <summary>How a column is combined when a row covers several seconds (everything else is averaged).</summary>
+        public static readonly HashSet<string> SumOver = new HashSet<string>
+        {
+            "dash_open", "pose_rec", "sync_fail", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "vrs_spam",
+            "ping_loss", "net_err", "tcp_retrans", "udp_rx_err", "hmd_stale", "hmd_tear", "enc_wait", "enc_skip_busy", "enc_skip_net",
+            "hmd_replaced", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion"
+        };
+        public static readonly HashSet<string> MaxOver = new HashSet<string>
+        {
+            "streaming", "dashboard", "pose_gap_ms", "task_delay_ms", "ping_max", "enc_lat_ms", "net_queue_ms", "gpu_temp", "hmd_temp_c", "hmd_thermal",
+            "vram_mb", "commit_pct", "nvenc_sess", "vr_app_gpu_ms_max"
+        };
+        public static readonly HashSet<string> MinOver = new HashSet<string> { "drv_fps_min", "hmd_slack_ms", "ram_free_mb", "hmd_rssi", "batt_hmd", "hmd_batt" };
+        public static readonly HashSet<string> LastOf = new HashSet<string>
+        {
+            "enc_cfg_w", "enc_cfg_kbps", "enc_cfg_fps", "enc_cfg_codec", "ac_power", "gpu_vendor", "pstate", "hmd_charging", "hmd_freq",
+            "hmd_cpu_lvl", "hmd_gpu_lvl", "batt_left", "batt_right", "hmd_ctl_left", "hmd_ctl_right", "vrc_players", "vr_hz"
+        };
+        public static readonly HashSet<string> OrOver = new HashSet<string> { "throttle" };
+
+        public static string Header() { return "time,ms," + string.Join(",", Names); }
+
+        public static string Line(DateTime now, Dictionary<string, double> row)
+        {
+            var sb = new StringBuilder(512);
+            sb.Append(now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(',').Append(Fmt.EpochMs(now));
+            foreach (string c in Names)
+            {
+                sb.Append(',');
+                double v;
+                if (row.TryGetValue(c, out v)) sb.Append(Fmt.Num(v));
+                else if (Counters.Contains(c)) sb.Append('0');
+            }
+            return sb.ToString();
+        }
+
+        // Series kept in memory for the end-of-session summary. "Stream" ones only count while streaming.
+        public static readonly string[] SummaryAll =
+        {
+            "gpu_util", "gpu_temp", "gpu_w", "gpu_clk", "enc_util", "vram_mb", "cpu", "ram_free_mb", "vrchat_cpu", "vrchat_mb",
+            "vrserver_cpu", "vrserver_enc", "other_enc", "vrc_players", "batt_hmd", "streamer_cpu", "streamer_enc"
+        };
+        public static readonly string[] SummaryStream =
+        {
+            "drv_fps", "ping_avg", "ping_max", "net_tx_mbps", "enc_avg100_ms", "enc_lat_ms", "frame_kb", "pose_gap_ms", "nvenc_fps",
+            "nvenc_lat_us", "hmd_fps", "hmd_kbps", "hmd_total_ms", "hmd_render_ms", "hmd_encode_ms", "hmd_decode_ms",
+            "hmd_transport_ms", "hmd_rssi", "hmd_tx_link", "hmd_temp_c", "drv_enc_fps", "drv_kbps", "net_queue_ms", "drv_rtt_ms", "hmd_slack_ms",
+            "vr_fps", "vr_app_fps", "vr_app_gpu_ms", "vr_app_gpu_ms_max", "vr_cmp_gpu_ms", "vr_frame_ms"
+        };
+        public static readonly string[] SummarySums = { "pose_rec", "sync_fail", "dash_open", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "ping_loss", "tcp_retrans",
+            "enc_wait", "enc_skip_busy", "enc_skip_net", "hmd_replaced", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion" };
+    }
+
+    /// <summary>One recording: from SteamVR start to SteamVR exit.</summary>
+    internal sealed class Session
+    {
+        public readonly string Id, Dir;
+        public readonly DateTime Start;
+        public readonly bool MidSession;
+        readonly StreamWriter metrics, events;
+        readonly Dictionary<string, StreamWriter> raw = new Dictionary<string, StreamWriter>();
+        readonly Dictionary<string, List<float>> series = new Dictionary<string, List<float>>();
+        readonly Dictionary<string, double> sums = new Dictionary<string, double>();
+        public readonly List<string> Worlds = new List<string>();
+        public int Rows, StreamingSeconds, AcRows, AcKnownRows;
+        public int Incidents, Crashes, FreezeSuspects, PingSpikes, SettingsChanges;
+        public string StaticJson = "{}";
+        public SortedDictionary<string, string> SteamAtStart;
+        /// <summary>Settings columns of sessions.csv, from the streamer (StreamerSource.IndexCells), and its id.</summary>
+        public Dictionary<string, string> StreamerCells = new Dictionary<string, string>();
+        public string StreamerId = "";
+
+        public Session(string dataDir, DateTime start, bool mid)
+        {
+            Start = start;
+            MidSession = mid;
+            Id = start.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            Dir = Path.Combine(dataDir, "sessions", Id);
+            Directory.CreateDirectory(Path.Combine(Dir, "raw"));
+            Directory.CreateDirectory(Path.Combine(Dir, "snapshots"));
+            metrics = Open(Path.Combine(Dir, "metrics.csv"));
+            metrics.WriteLine(Columns.Header());
+            events = Open(Path.Combine(Dir, "events.jsonl"));
+            foreach (string k in Columns.SummaryAll.Concat(Columns.SummaryStream)) series[k] = new List<float>();
+        }
+
+        public static StreamWriter Open(string path)
+        {
+            var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+            return new StreamWriter(fs, new UTF8Encoding(false));
+        }
+
+        public StreamWriter RawWriter(string sourceId)
+        {
+            StreamWriter w;
+            if (!raw.TryGetValue(sourceId, out w))
+            {
+                w = Open(Path.Combine(Dir, "raw", sourceId + ".log"));
+                raw[sourceId] = w;
+            }
+            return w;
+        }
+
+        public void WriteEvent(string json) { events.WriteLine(json); }
+
+        public void WriteMetrics(string line, Dictionary<string, double> row)
+        {
+            WriteMetricsLine(line);
+            Observe(row);
+        }
+
+        /// <summary>One metrics.csv row (it may cover several seconds, see MetricsAggregator).</summary>
+        public void WriteMetricsLine(string line)
+        {
+            metrics.WriteLine(line);
+            Rows++;
+        }
+
+        /// <summary>One second of values for the end-of-session statistics, whatever the row interval.</summary>
+        public void Observe(Dictionary<string, double> row)
+        {
+            double v;
+            bool streaming = row.TryGetValue("streaming", out v) && v == 1;
+            if (streaming) StreamingSeconds++;
+            if (row.TryGetValue("ac_power", out v)) { AcKnownRows++; if (v == 1) AcRows++; }
+            foreach (string k in Columns.SummaryAll)
+                if (row.TryGetValue(k, out v) && !double.IsNaN(v)) series[k].Add((float)v);
+            if (streaming)
+                foreach (string k in Columns.SummaryStream)
+                    if (row.TryGetValue(k, out v) && !double.IsNaN(v)) series[k].Add((float)v);
+            foreach (string k in Columns.SummarySums)
+            {
+                if (!row.TryGetValue(k, out v)) v = Columns.Counters.Contains(k) ? 0 : double.NaN;
+                if (double.IsNaN(v)) continue;
+                double o;
+                sums.TryGetValue(k, out o);
+                sums[k] = o + v;
+            }
+        }
+
+        public void WriteSnapshot(string name, string content)
+        {
+            try { File.WriteAllText(Path.Combine(Dir, "snapshots", name), content ?? "", new UTF8Encoding(false)); }
+            catch (Exception ex) { Log.ErrorOnce("snap:" + name, "snapshot write failed", ex); }
+        }
+
+        public void Flush()
+        {
+            try { metrics.Flush(); events.Flush(); foreach (var w in raw.Values) w.Flush(); }
+            catch (Exception ex) { Log.ErrorOnce("flush", "flush failed", ex); }
+        }
+
+        public void WriteSessionJson(DateTime? end, string reason)
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.Append("  \"id\": ").Append(Json.Esc(Id)).Append(",\n");
+            sb.Append("  \"logger_version\": ").Append(Json.Esc(Core.Version)).Append(",\n");
+            sb.Append("  \"start\": ").Append(Json.Esc(Fmt.Ts(Start))).Append(",\n");
+            sb.Append("  \"started_mid_session\": ").Append(MidSession ? "true" : "false").Append(",\n");
+            sb.Append("  \"status\": ").Append(Json.Esc(end.HasValue ? "complete" : "recording")).Append(",\n");
+            if (end.HasValue)
+            {
+                sb.Append("  \"end\": ").Append(Json.Esc(Fmt.Ts(end.Value))).Append(",\n");
+                sb.Append("  \"end_reason\": ").Append(Json.Esc(reason)).Append(",\n");
+                sb.Append("  \"duration_s\": ").Append(Json.Value((end.Value - Start).TotalSeconds)).Append(",\n");
+                sb.Append("  \"rows\": ").Append(Rows).Append(",\n");
+                sb.Append("  \"streaming_s\": ").Append(StreamingSeconds).Append(",\n");
+                sb.Append("  \"ac_power_pct\": ").Append(Json.Value(AcKnownRows > 0 ? 100.0 * AcRows / AcKnownRows : double.NaN)).Append(",\n");
+                sb.Append("  \"worlds\": ").Append(Json.Value(Worlds)).Append(",\n");
+                sb.Append("  \"counts\": ").Append(Json.Obj(
+                    "incidents", Incidents, "process_crashes", Crashes, "freeze_suspects", FreezeSuspects, "ping_spikes", PingSpikes,
+                    "settings_changes", SettingsChanges)).Append(",\n");
+                var s = new List<object>();
+                foreach (var kv in sums) { s.Add(kv.Key); s.Add(kv.Value); }
+                sb.Append("  \"sums\": ").Append(Json.Obj(s.ToArray())).Append(",\n");
+                var st = new List<object>();
+                foreach (var kv in series)
+                {
+                    string summary = Stats.Summary(kv.Value);
+                    if (summary != null) { st.Add(kv.Key); st.Add(new JsonRaw(summary)); }
+                }
+                sb.Append("  \"stats\": ").Append(Json.Obj(st.ToArray())).Append(",\n");
+            }
+            sb.Append("  \"static\": ").Append(StaticJson).Append("\n");
+            sb.Append("}\n");
+            File.WriteAllText(Path.Combine(Dir, "session.json"), sb.ToString(), new UTF8Encoding(false));
+        }
+
+        /// <summary>Closes the files, writes the summary, compresses the raw logs and appends to sessions.csv.</summary>
+        public void Close(DateTime end, string reason, string dataDir, bool quick)
+        {
+            Flush();
+            try { metrics.Dispose(); events.Dispose(); } catch { }
+            foreach (var w in raw.Values) { try { w.Dispose(); } catch { } }
+            try { WriteSessionJson(end, reason); } catch (Exception ex) { Log.Error("session.json failed", ex); }
+            try { AppendIndex(dataDir, end, reason); } catch (Exception ex) { Log.Error("sessions.csv failed", ex); }
+            if (!quick) CompressRaw(Dir);
+        }
+
+        public static void CompressRaw(string sessionDir)
+        {
+            string rawDir = Path.Combine(sessionDir, "raw");
+            if (!Directory.Exists(rawDir)) return;
+            foreach (string f in Directory.GetFiles(rawDir, "*.log"))
+            {
+                try
+                {
+                    if (new FileInfo(f).Length == 0) { File.Delete(f); continue; }
+                    using (var input = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var output = new FileStream(f + ".gz", FileMode.Create, FileAccess.Write))
+                    using (var gz = new GZipStream(output, CompressionLevel.Optimal))
+                        input.CopyTo(gz);
+                    File.Delete(f);
+                }
+                catch (Exception ex) { Log.ErrorOnce("gz:" + f, "compress failed " + f, ex); }
+            }
+        }
+
+        static readonly string[] IndexHeader =
+        {
+            "id", "start", "duration_min", "end_reason", "streaming_min", "resolution", "bitrate_mbps", "codec", "auto_bitrate", "asw",
+            "frame_buffer", "sharpen", "super_res", "color_mode", "quic", "hand_tracking", "steamvr_motion_smoothing",
+            "steamvr_ss_override", "fps_mean", "fps_p5", "ping_mean", "ping_p95", "ping_max", "ping_lost", "net_tx_mean_mbps",
+            "enc100_mean_ms", "enc_lat_mean_ms", "gpu_util_mean", "gpu_temp_max", "gpu_w_mean", "pose_rec_per_min", "sync_fail",
+            "dash_open", "freeze_suspects", "incidents", "process_crashes", "pico_app_starts", "worlds", "ac_power_pct",
+            "hmd_fps_mean", "hmd_total_ms_mean", "hmd_decode_ms_mean", "service_patched",
+            "streamer", "vr_fps_mean", "vr_app_fps_mean", "vr_app_gpu_ms_mean", "vr_reproj", "vr_dropped"
+        };
+
+        void AppendIndex(string dataDir, DateTime end, string reason)
+        {
+            string path = Path.Combine(dataDir, "sessions.csv");
+            bool header = !File.Exists(path);
+            UpgradeIndexHeader(path);
+            Func<string, string> steam = k => { string sv; return SteamAtStart != null && SteamAtStart.TryGetValue(k, out sv) ? sv : ""; };
+            // Settings columns as the streamer reports them; the ones it has no equivalent for stay empty.
+            Func<string, string> st = k => { string sv; return StreamerCells != null && StreamerCells.TryGetValue(k, out sv) ? sv : ""; };
+            double streamMin = StreamingSeconds / 60.0;
+            double v;
+            var cells = new List<string>
+            {
+                Id, Fmt.Ts(Start), Fmt.Num((end - Start).TotalMinutes), reason, Fmt.Num(streamMin), st("resolution"), st("bitrate_mbps"),
+                st("codec"), st("auto_bitrate"), st("asw"), st("frame_buffer"), st("sharpen"),
+                st("super_res"), st("color_mode"), st("quic"), st("hand_tracking"),
+                steam("steamvr.motionSmoothing"), steam("steamvr.supersampleManualOverride"),
+                Mean("drv_fps"), P("drv_fps", 5), Mean("ping_avg"), P("ping_avg", 95), Max("ping_max"),
+                Fmt.Num(sums.TryGetValue("ping_loss", out v) ? v : 0), Mean("net_tx_mbps"), Mean("enc_avg100_ms"), Mean("enc_lat_ms"),
+                Mean("gpu_util"), Max("gpu_temp"), Mean("gpu_w"),
+                Fmt.Num(streamMin > 0 && sums.TryGetValue("pose_rec", out v) ? v / streamMin : double.NaN),
+                Fmt.Num(sums.TryGetValue("sync_fail", out v) ? v : 0), Fmt.Num(sums.TryGetValue("dash_open", out v) ? v : 0),
+                FreezeSuspects.ToString(), Incidents.ToString(), Crashes.ToString(), st("pico_app_starts"),
+                string.Join(" | ", Worlds.Distinct()), Fmt.Num(AcKnownRows > 0 ? 100.0 * AcRows / AcKnownRows : double.NaN),
+                Mean("hmd_fps"), Mean("hmd_total_ms"), Mean("hmd_decode_ms"), PatchedFlag,
+                StreamerId, Mean("vr_fps"), Mean("vr_app_fps"), Mean("vr_app_gpu_ms"),
+                Fmt.Num(sums.TryGetValue("vr_reproj", out v) ? v : double.NaN), Fmt.Num(sums.TryGetValue("vr_dropped", out v) ? v : double.NaN)
+            };
+            var line = string.Join(",", cells.Select(Csv));
+            using (var w = Open(path))
+            {
+                if (header) w.WriteLine(string.Join(",", IndexHeader));
+                w.WriteLine(line);
+            }
+        }
+
+        public string PatchedFlag = "";
+
+        /// <summary>A sessions.csv written by an older version has fewer columns: its header gets the new ones.</summary>
+        static void UpgradeIndexHeader(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                var lines = File.ReadAllLines(path, Encoding.UTF8);
+                string want = string.Join(",", IndexHeader);
+                if (lines.Length == 0 || lines[0] == want || !want.StartsWith(lines[0] + ",", StringComparison.Ordinal)) return;
+                lines[0] = want;
+                File.WriteAllLines(path, lines, new UTF8Encoding(false));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        string Mean(string k) { List<float> l; return series.TryGetValue(k, out l) ? Fmt.Num(Stats.Mean(l)) : ""; }
+
+        string Max(string k)
+        {
+            List<float> l;
+            return series.TryGetValue(k, out l) && l.Count > 0 ? Fmt.Num(l.Max()) : "";
+        }
+
+        string P(string k, double p)
+        {
+            List<float> l;
+            if (!series.TryGetValue(k, out l) || l.Count == 0) return "";
+            var a = l.ToArray();
+            Array.Sort(a);
+            return Fmt.Num(Stats.Pct(a, p));
+        }
+
+        static string Csv(string s)
+        {
+            if (s == null) return "";
+            return s.IndexOfAny(new[] { ',', '"', '\n' }) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
+        }
+    }
+
+    internal static class Retention
+    {
+        public static void Run(string dataDir, int days, long maxMB, string currentDir)
+        {
+            string root = Path.Combine(dataDir, "sessions");
+            if (!Directory.Exists(root)) return;
+            var dirs = Directory.GetDirectories(root).OrderBy(d => d, StringComparer.Ordinal).ToList();
+            var sizes = dirs.ToDictionary(d => d, DirSize);
+            long total = sizes.Values.Sum();
+            foreach (string d in dirs)
+            {
+                if (string.Equals(d, currentDir, StringComparison.OrdinalIgnoreCase)) continue;
+                DateTime t;
+                bool old = DateTime.TryParseExact(Path.GetFileName(d), "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)
+                           && (DateTime.Now - t).TotalDays > days;
+                if (!old && total <= maxMB * 1048576L) continue;
+                try { Directory.Delete(d, true); total -= sizes[d]; Log.Info("retention: deleted " + d); }
+                catch (Exception ex) { Log.ErrorOnce("ret:" + d, "retention delete failed", ex); }
+            }
+            // A session that was cut by a crash or a shutdown keeps uncompressed raw logs: compress them now.
+            foreach (string d in Directory.GetDirectories(root))
+                if (!string.Equals(d, currentDir, StringComparison.OrdinalIgnoreCase)) Session.CompressRaw(d);
+            string bg = Path.Combine(dataDir, "background");
+            if (Directory.Exists(bg))
+                foreach (string f in Directory.GetFiles(bg, "events_*.jsonl"))
+                    if ((DateTime.Now - File.GetLastWriteTime(f)).TotalDays > days) { try { File.Delete(f); } catch { } }
+        }
+
+        static long DirSize(string d)
+        {
+            try { return new DirectoryInfo(d).GetFiles("*", SearchOption.AllDirectories).Sum(f => f.Length); }
+            catch { return 0; }
+        }
+    }
+}

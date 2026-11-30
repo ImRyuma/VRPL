@@ -1,0 +1,614 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Media;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace VRPerformanceLogger
+{
+    internal static class Program
+    {
+        sealed class Options
+        {
+            public bool SelfTest, Console, NoTray, OpenViewer, NoBrowser, ViewerOnly;
+            public int DurationSec, TestMarkSec;
+            public string DataDir, HmdSample;
+
+            public static Options Parse(string[] args)
+            {
+                var o = new Options();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i].ToLowerInvariant();
+                    if (a == "--selftest") o.SelfTest = true;
+                    else if (a == "--console") { o.Console = true; o.NoTray = true; }
+                    else if (a == "--notray") o.NoTray = true;
+                    else if (a == "--duration" && i + 1 < args.Length) int.TryParse(args[++i], out o.DurationSec);
+                    else if (a == "--test-mark" && i + 1 < args.Length) int.TryParse(args[++i], out o.TestMarkSec);
+                    else if (a == "--data" && i + 1 < args.Length) o.DataDir = args[++i];
+                    else if (a == "--hmd-sample" && i + 1 < args.Length) o.HmdSample = args[++i];
+                    else if (a == "--open-viewer") o.OpenViewer = true;
+                    else if (a == "--no-browser") o.NoBrowser = true;
+                    else if (a == "--viewer") o.ViewerOnly = true;
+                }
+                return o;
+            }
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+            CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+            Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
+            var opt = Options.Parse(args);
+            var cfg = Config.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.ini"));
+            if (opt.DataDir != null) cfg.DataDir = Path.GetFullPath(opt.DataDir);
+            string moved = opt.DataDir == null && !opt.SelfTest ? Legacy.MoveOldData(cfg.DataDir) : null;
+            Directory.CreateDirectory(cfg.DataDir);
+            Log.Init(cfg.DataDir, opt.ViewerOnly ? "viewer.log" : "logger.log");
+            if (moved != null) Log.Info(moved);
+            Log.ToConsole = opt.Console;
+            if (opt.SelfTest) return SelfTest.Run(cfg, opt.HmdSample);
+            if (opt.ViewerOnly) return RunViewer(cfg, opt);
+
+            bool created;
+            // One logger per data folder: a test run with --data records next to the installed logger.
+            string lockName = opt.DataDir == null ? @"Local\VRPerformanceLogger"
+                            : @"Local\VRPerformanceLogger." + (cfg.DataDir.ToLowerInvariant().GetHashCode() & 0x7fffffff).ToString("x8");
+            using (var mutex = new Mutex(true, lockName, out created))
+            {
+                if (!created)
+                {
+                    if (opt.OpenViewer)
+                    {
+                        // Ask the running logger to open its viewer (an app bundling the logger can use the same signal); the URL lands in viewer.url.
+                        try
+                        {
+                            using (var ev = EventWaitHandle.OpenExisting(opt.NoBrowser ? TrayApp.StartViewerEvent : TrayApp.OpenViewerEvent)) ev.Set();
+                            return 0;
+                        }
+                        catch (Exception ex) { Log.Error("could not signal the running logger", ex); return 2; }
+                    }
+                    if (!opt.NoTray)
+                        MessageBox.Show("VR Performance Logger is already running (icon in the notification area).", "VR Performance Logger",
+                                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 1;
+                }
+                try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("unhandled exception", e.ExceptionObject as Exception);
+                var core = new Core(cfg);
+                core.Start();
+                if (opt.NoTray)
+                {
+                    var sw = Stopwatch.StartNew();
+                    bool marked = false;
+                    while (!core.StopRequested && (opt.DurationSec <= 0 || sw.Elapsed.TotalSeconds < opt.DurationSec))
+                    {
+                        Thread.Sleep(250);
+                        if (!marked && opt.TestMarkSec > 0 && sw.Elapsed.TotalSeconds >= opt.TestMarkSec) { core.Mark("test"); marked = true; }
+                    }
+                    core.Stop(core.StopRequested ? "stop requested" : "test duration reached", false);
+                }
+                else
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.ThreadException += (s, e) => Log.Error("UI thread exception", e.Exception);
+                    var tray = new TrayApp(core, cfg, opt.DurationSec);
+                    if (opt.OpenViewer) tray.OpenViewer(!opt.NoBrowser);
+                    Application.Run(tray);
+                    core.Stop(tray.ExitReason, tray.QuickExit);
+                }
+                GC.KeepAlive(mutex);
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// Standalone viewer (--viewer): reads the recorded sessions without recording anything, so it can run next to
+        /// the logger or without it (an app bundling the logger, such as NewLink, can start it to show its sessions). Exits 15 minutes after the page is closed.
+        /// </summary>
+        static int RunViewer(Config cfg, Options opt)
+        {
+            var server = new ViewerServer(cfg.DataDir, () => null);
+            if (!server.Available) { Log.Warn("viewer files not found next to the logger"); return 3; }
+            string urlFile = Path.Combine(cfg.DataDir, "viewer-standalone.url");
+            try
+            {
+                string url = server.Open();
+                File.WriteAllText(urlFile, url);
+                if (!opt.NoBrowser) Process.Start(url);
+                server.Stopped.WaitOne();
+                return 0;
+            }
+            catch (Exception ex) { Log.Error("standalone viewer failed", ex); return 2; }
+            finally
+            {
+                server.Dispose();
+                try { File.Delete(urlFile); } catch { }
+            }
+        }
+    }
+
+    /// <summary>Notification-area icon: grey = waiting for SteamVR, green = recording, orange = incident in the last 10 minutes.</summary>
+    internal sealed class TrayApp : ApplicationContext
+    {
+        readonly Core core;
+        readonly NotifyIcon icon;
+        readonly HotkeyWindow hotkey;
+        readonly System.Windows.Forms.Timer timer;
+        readonly Icon[] icons;
+        readonly DateTime started = DateTime.Now;
+        readonly int durationSec;
+        int shown = -1;
+        public string ExitReason = "logger closed by the user";
+        public bool QuickExit;
+        public const string OpenViewerEvent = @"Local\VRPerformanceLogger.OpenViewer";
+        public const string StartViewerEvent = @"Local\VRPerformanceLogger.StartViewer";
+        readonly ViewerServer viewer;
+        readonly EventWaitHandle openViewerSignal, startViewerSignal;
+
+        public TrayApp(Core core, Config cfg, int durationSec)
+        {
+            this.core = core;
+            this.durationSec = durationSec;
+            icons = new[] { MakeIcon(Color.FromArgb(150, 150, 150)), MakeIcon(Color.FromArgb(40, 190, 80)), MakeIcon(Color.FromArgb(240, 150, 30)) };
+            viewer = new ViewerServer(core.DataDir, () => core.CurrentSessionDir);
+            openViewerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenViewerEvent);
+            startViewerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, StartViewerEvent);
+            var menu = new ContextMenuStrip();
+            var openItem = menu.Items.Add("Open session viewer", null, (s, e) => OpenViewer(true));
+            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+            menu.Items.Add("Mark an issue now (" + cfg.Hotkey + ")", null, (s, e) => { core.Mark("tray menu"); SystemSounds.Asterisk.Play(); });
+            menu.Items.Add("Open current session folder", null, (s, e) => OpenFolder(core.CurrentSessionDir ?? core.DataDir));
+            menu.Items.Add("Open data folder", null, (s, e) => OpenFolder(core.DataDir));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit", null, (s, e) => ExitThread());
+            icon = new NotifyIcon { Icon = icons[0], Text = "VR Performance Logger", ContextMenuStrip = menu, Visible = true };
+            icon.DoubleClick += (s, e) => OpenViewer(true);
+            hotkey = new HotkeyWindow(core, cfg.Hotkey);
+            timer = new System.Windows.Forms.Timer { Interval = 2000 };
+            timer.Tick += OnTick;
+            timer.Start();
+            SystemEvents.SessionEnding += OnSessionEnding;
+            icon.ShowBalloonTip(4000, "VR Performance Logger", "Running in the background. VR sessions are recorded while SteamVR runs.", ToolTipIcon.Info);
+        }
+
+        void OnTick(object sender, EventArgs e)
+        {
+            int st = core.CurrentSessionDir == null ? 0 : 1;
+            if ((DateTime.Now - core.LastIncidentLocal).TotalMinutes < 10) st = 2;
+            if (st != shown) { icon.Icon = icons[st]; shown = st; }
+            string text = "VR Performance Logger - " + core.Status;
+            icon.Text = text.Length > 63 ? text.Substring(0, 63) : text;
+            if (openViewerSignal.WaitOne(0)) OpenViewer(true);
+            if (startViewerSignal.WaitOne(0)) OpenViewer(false);
+            if (core.StopRequested) { ExitReason = "stop requested"; ExitThread(); }
+            else if (durationSec > 0 && (DateTime.Now - started).TotalSeconds >= durationSec) { ExitReason = "test duration reached"; ExitThread(); }
+        }
+
+        void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            ExitReason = e.Reason == SessionEndReasons.SystemShutdown ? "Windows shutdown" : "Windows logoff";
+            QuickExit = true;
+            ExitThread();
+        }
+
+        /// <summary>Starts the viewer server on demand (nothing runs until then) and optionally opens it in the browser.</summary>
+        public void OpenViewer(bool browser)
+        {
+            try
+            {
+                if (!viewer.Available) { Log.Warn("viewer files not found next to the logger"); return; }
+                string url = viewer.Open();
+                File.WriteAllText(Path.Combine(core.DataDir, "viewer.url"), url);
+                if (browser) Process.Start(url);
+            }
+            catch (Exception ex) { Log.Error("open viewer failed", ex); }
+        }
+
+        static void OpenFolder(string dir)
+        {
+            try { Process.Start("explorer.exe", "\"" + dir + "\""); } catch (Exception ex) { Log.Error("open folder failed", ex); }
+        }
+
+        static Icon MakeIcon(Color c)
+        {
+            using (var bmp = new Bitmap(16, 16))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    using (var b = new SolidBrush(c)) g.FillEllipse(b, 1, 1, 13, 13);
+                    using (var p = new Pen(Color.FromArgb(70, 70, 70))) g.DrawEllipse(p, 1, 1, 13, 13);
+                }
+                IntPtr h = bmp.GetHicon();
+                var ic = (Icon)Icon.FromHandle(h).Clone();
+                Native.DestroyIcon(h);
+                return ic;
+            }
+        }
+
+        protected override void ExitThreadCore()
+        {
+            SystemEvents.SessionEnding -= OnSessionEnding;
+            timer.Stop();
+            hotkey.Dispose();
+            viewer.Dispose();
+            try { File.Delete(Path.Combine(core.DataDir, "viewer.url")); } catch { }
+            icon.Visible = false;
+            icon.Dispose();
+            base.ExitThreadCore();
+        }
+    }
+
+    /// <summary>Global hotkey that marks an issue; plays a sound, which the streamer sends to the headset.</summary>
+    internal sealed class HotkeyWindow : NativeWindow, IDisposable
+    {
+        const int WM_HOTKEY = 0x0312;
+        readonly Core core;
+        readonly bool registered;
+
+        public HotkeyWindow(Core core, string spec)
+        {
+            this.core = core;
+            CreateHandle(new CreateParams());
+            uint mods, vk;
+            if (!Parse(spec, out mods, out vk)) { Log.Warn("hotkey not understood: " + spec); return; }
+            registered = Native.RegisterHotKey(Handle, 1, mods | 0x4000, vk);   // 0x4000 = MOD_NOREPEAT
+            if (!registered) Log.Warn("hotkey " + spec + " is already used by another program");
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY) { core.Mark("hotkey"); SystemSounds.Asterisk.Play(); }
+            base.WndProc(ref m);
+        }
+
+        static bool Parse(string spec, out uint mods, out uint vk)
+        {
+            mods = 0; vk = 0;
+            foreach (string part in (spec ?? "").Split('+').Select(p => p.Trim().ToLowerInvariant()))
+            {
+                if (part == "ctrl" || part == "control") mods |= 0x2;
+                else if (part == "alt") mods |= 0x1;
+                else if (part == "shift") mods |= 0x4;
+                else if (part == "win") mods |= 0x8;
+                else if (part.Length == 1 && char.IsLetterOrDigit(part[0])) vk = char.ToUpperInvariant(part[0]);
+                else if (part.StartsWith("f") && part.Length <= 3) { int n; if (int.TryParse(part.Substring(1), out n) && n >= 1 && n <= 24) vk = (uint)(0x70 + n - 1); }
+                else if (part == "pause") vk = 0x13;
+                else if (part == "scrolllock") vk = 0x91;
+                else if (part == "insert") vk = 0x2D;
+            }
+            return vk != 0;
+        }
+
+        public void Dispose()
+        {
+            if (registered) Native.UnregisterHotKey(Handle, 1);
+            DestroyHandle();
+        }
+    }
+
+    /// <summary>
+    /// One-shot check of every data source, printed to stdout (VRPerformanceLogger.exe --selftest | more). The live
+    /// part reports what this PC has right now; the "check" lines feed known samples to every parser and streamer
+    /// source and compare the result. The exit code is the number of failed checks (0 = all passed).
+    /// </summary>
+    internal static class SelfTest
+    {
+        static int failed, passed;
+
+        static string Dump(Dictionary<string, double> r)
+        {
+            return string.Join(", ", r.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + Fmt.Num(kv.Value)));
+        }
+
+        static void Check(TextWriter o, string what, bool ok, string detail = null)
+        {
+            if (ok) passed++; else failed++;
+            o.WriteLine("  check " + (ok ? "ok  " : "FAIL") + " " + what + (ok || detail == null ? "" : ": " + detail));
+        }
+
+        /// <summary>Every expected column has this value (within 0.01).</summary>
+        static void Expect(TextWriter o, string what, Dictionary<string, double> r, params object[] kv)
+        {
+            var bad = new List<string>();
+            for (int i = 0; i + 1 < kv.Length; i += 2)
+            {
+                string k = (string)kv[i];
+                double want = Convert.ToDouble(kv[i + 1], CultureInfo.InvariantCulture), got;
+                if (!r.TryGetValue(k, out got) || Math.Abs(got - want) > 0.01) bad.Add(k + "=" + (r.ContainsKey(k) ? Fmt.Num(got) : "(none)") + " (want " + Fmt.Num(want) + ")");
+            }
+            Check(o, what, bad.Count == 0, string.Join(", ", bad) + " | got " + Dump(r));
+        }
+
+        static Dictionary<string, double> Drain(Core core)
+        {
+            var r = new Dictionary<string, double>();
+            core.Acc.DrainInto(r);
+            return r;
+        }
+
+        public static int Run(Config cfg, string hmdSample)
+        {
+            var o = Console.Out;
+            o.WriteLine("VR Performance Logger " + Core.Version + " self-test, " + Fmt.Ts(DateTime.Now) + ", data dir " + cfg.DataDir + ", streamer = " + cfg.Streamer);
+            var core = new Core(cfg);
+            Parsers.C = core;
+            Live(o, core, cfg, hmdSample);
+            o.WriteLine("checks with known samples:");
+            Checks(o, core);
+            o.WriteLine("result: " + passed + " checks passed, " + failed + " failed");
+            o.Flush();
+            return failed;
+        }
+
+        // ------------------------------------------------------------------ what this PC has right now
+        static void Live(TextWriter o, Core core, Config cfg, string hmdSample)
+        {
+            var nv = new Nvml();
+            bool ok = nv.Init();
+            o.WriteLine("NVML: " + (ok ? nv.Name + ", driver " + nv.Driver + ", power limit " + Fmt.Num(nv.PowerLimitW) + " W, VRAM " + Fmt.Num(nv.VramTotalMB) + " MB" : "not available"));
+            var g = new Dictionary<string, double>();
+            nv.Sample(g);
+            o.WriteLine("  " + Dump(g));
+            var pu = nv.ProcessUtil();
+            Thread.Sleep(500);
+            pu = nv.ProcessUtil();
+            o.WriteLine("  per-process GPU samples: " + pu.Count + (pu.Count > 0 ? " (" + string.Join(", ", pu.Take(6).Select(kv => kv.Key + ":sm" + kv.Value[0] + "/enc" + kv.Value[1])) + ")" : ""));
+
+            var gs = new GpuSampler();
+            o.WriteLine("WDDM GPUs (any vendor): " + gs.Describe());
+            var gr = new Dictionary<string, double>();
+            var gp = new Dictionary<int, double[]>();
+            gs.Sample(gr, gp);
+            Thread.Sleep(1000);
+            gr = new Dictionary<string, double>();
+            gp = new Dictionary<int, double[]>();
+            gs.Sample(gr, gp);
+            o.WriteLine("  main GPU: " + Dump(gr));
+            var cc = new CpuClock();
+            Thread.Sleep(300);
+            var cr = new Dictionary<string, double>();
+            cc.Sample(cr);
+            o.WriteLine("CPU clock: base " + Fmt.Num(cc.BaseMhz) + " MHz, now " + Dump(cr));
+
+            var snap = ProcessSnapshot.Take();
+            o.WriteLine("processes: " + snap.Count);
+            var all = StreamerRegistry.All();
+            foreach (var x in all) x.Bind(core);
+            var names = new[] { "vrserver.exe", "vrcompositor.exe", "VRChat.exe" }.Concat(all.SelectMany(s => s.DetectProcesses.Select(n => n + ".exe")))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in names)
+                foreach (var p in snap.Where(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)))
+                    o.WriteLine("  " + name + " pid " + p.Pid + ", cpu " + (p.CpuTime / 1e7).ToString("0.0") + " s, private " + p.PrivateBytes / 1048576 + " MB");
+            var sys = new SystemSampler();
+            sys.Sample(snap, 1, new Dictionary<string, double>(), pu);
+            Thread.Sleep(1000);
+            var snap2 = ProcessSnapshot.Take();
+            var r2 = new Dictionary<string, double>();
+            sys.Sample(snap2, 1.0, r2, pu);
+            o.WriteLine("system over 1 s: " + Dump(r2));
+
+            // SteamVR's frame timing, read as a background application (never starts SteamVR).
+            bool vr = snap2.Any(p => string.Equals(p.Name, "vrserver.exe", StringComparison.OrdinalIgnoreCase));
+            string hmdSystem = null;
+            if (!vr) o.WriteLine("SteamVR frame timing: SteamVR not running");
+            else if (cfg.OpenVr == "off") o.WriteLine("SteamVR frame timing: off in config.ini");
+            else
+            {
+                using (var ov = new OpenVrBaseline())
+                {
+                    ov.Connect(core.SteamDir);
+                    o.WriteLine("SteamVR frame timing: " + ov.Status + (ov.Connected ? ", headset driver " + ov.HmdSystem + ", " + ov.HmdMaker + " " + ov.HmdModel + ", " + Fmt.Num(ov.DisplayHz) + " Hz" : ""));
+                    if (ov.Connected)
+                    {
+                        hmdSystem = ov.HmdSystem;
+                        ov.Fill(new Dictionary<string, double>());
+                        Thread.Sleep(1000);
+                        var vrRow = new Dictionary<string, double>();
+                        ov.Fill(vrRow);
+                        o.WriteLine("  over 1 s: " + Dump(vrRow));
+                        Check(o, "SteamVR frame timing gives frames shown per second", vrRow.ContainsKey("vr_fps") && vrRow["vr_fps"] > 0, Dump(vrRow));
+                    }
+                }
+            }
+
+            var chosen = StreamerRegistry.Choose(cfg.Streamer, all, snap2, hmdSystem);
+            o.WriteLine("streamer now (" + cfg.Streamer + "): " + chosen.Name);
+            var peerName = chosen.HeadsetPeerExe;
+            var peer = peerName != null ? snap2.FirstOrDefault(p => string.Equals(p.Name, peerName, StringComparison.OrdinalIgnoreCase)) : null;
+            var ip = HeadsetFinder.FromProcess(peer != null ? peer.Pid : 0);
+            o.WriteLine("headset IP from " + (peerName ?? "(no TCP peer for this streamer)") + ": " + (ip != null ? ip.ToString() : "none"));
+            var net = new NetSampler();
+            net.SelectFor(ip ?? IPAddress.Parse("8.8.8.8"));
+            o.WriteLine("adapter: " + net.NicName + " / " + net.NicDescription + ", link " + Fmt.Num(net.LinkMbps) + " Mb/s");
+            net.Sample(new Dictionary<string, double>(), 1);
+            Thread.Sleep(1000);
+            var n2 = new Dictionary<string, double>();
+            net.Sample(n2, 1.0);
+            o.WriteLine("  over 1 s: " + Dump(n2));
+            if (ip != null)
+            {
+                var pg = new Ping();
+                for (int i = 0; i < 3; i++) { var rr = pg.Send(ip, 500); o.WriteLine("  ping " + ip + ": " + rr.Status + " " + rr.RoundtripTime + " ms"); }
+            }
+
+            foreach (var s in core.Sources.Concat(all.SelectMany(x => x.Logs)))
+            {
+                int lines = s.ParseTail(512 * 1024);
+                o.WriteLine("log " + s.Id + ": " + (s.CurrentPath ?? "(not found)") + (lines >= 0 ? ", parsed " + lines + " lines" : ", unreadable"));
+            }
+            o.WriteLine("  metrics found in logs: " + Dump(Drain(core)));
+            o.WriteLine("  state found in logs: " + core.DumpState());
+            var evs = core.DrainEventsForTest();
+            o.WriteLine("  events from logs: " + evs.Count);
+            foreach (var e in evs.Select(e => Fmt.Trunc(e, 230)).Take(20)) o.WriteLine("    " + e);
+
+            var sw = new SettingsWatcher(core);
+            var steam = sw.Current("steamvr");
+            o.WriteLine("SteamVR settings kept: " + (steam == null ? "none" : steam.Count + " keys"));
+            try
+            {
+                using (var rd = new EventLogReader(new EventLogQuery("System", PathType.LogName, "*[System[(Level=2)]]") { ReverseDirection = true }))
+                {
+                    var rec = rd.ReadEvent();
+                    o.WriteLine("event log: last System error " + (rec != null ? rec.TimeCreated + " " + rec.ProviderName + "/" + rec.Id : "none"));
+                }
+            }
+            catch (Exception ex) { o.WriteLine("event log: " + ex.Message); }
+            foreach (string d in DumpWatcher.Folders().Concat(all.SelectMany(x => x.CrashFolders)))
+                o.WriteLine("crash folder " + (Directory.Exists(d) ? "present: " : "absent:  ") + d);
+            o.WriteLine("adb (optional, for developers): " + (File.Exists(cfg.AdbPath) ? cfg.AdbPath : "not found"));
+            var nls = all.OfType<NewLinkStreamer>().First();
+            var nr = new Dictionary<string, double>();
+            nls.Live.Fill(nr, DateTime.UtcNow);
+            nls.Driver.Fill(nr, DateTime.UtcNow);
+            o.WriteLine("NewLink live values: " + (nls.Live.Active || nls.Driver.Active ? Dump(nr) : "none right now"));
+            if (hmdSample != null && File.Exists(hmdSample))
+            {
+                int c = 0;
+                foreach (string l in File.ReadLines(hmdSample).Take(5)) { core.OnHmdLine(l); c++; }
+                o.WriteLine("headset sample (" + c + " lines): " + Dump(Drain(core)) + " | " + core.DumpState());
+            }
+            Drain(core);
+            core.DrainEventsForTest();
+        }
+
+        // ------------------------------------------------------------------ known samples
+        static void Checks(TextWriter o, Core core)
+        {
+            // Columns: unique, and the ones of 1.3.0 unchanged and in the same order (old sessions and the viewer).
+            string[] v13 =
+            {
+                "span_s", "streaming", "drv_fps", "drv_fps_min", "drv_fps_avg", "dashboard", "dash_open", "pose_rec", "pose_gap_ms", "sync_fail",
+                "enc_avg100_ms", "enc_lat_ms", "frame_kb", "enc_cfg_w", "enc_cfg_kbps", "enc_cfg_fps", "enc_cfg_codec", "getframe_slow", "task_delay_ms",
+                "audio_ovf", "svc_err", "drv_err", "drv_enc_fps", "drv_kbps", "enc_wait", "enc_skip_busy", "enc_skip_net", "net_queue_ms", "drv_rtt_ms",
+                "hmd_kbps", "hmd_fps", "hmd_total_ms", "hmd_render_ms", "hmd_encode_ms", "hmd_decode_ms", "hmd_transport_ms", "hmd_slack_ms", "hmd_replaced",
+                "hmd_rssi", "hmd_tx_link", "hmd_rx_link", "hmd_freq", "hmd_temp_c", "hmd_batt_temp_c", "hmd_batt", "hmd_charging", "hmd_load",
+                "hmd_thermal", "hmd_app_fps", "hmd_stale", "hmd_tear", "hmd_cpu_lvl", "hmd_gpu_lvl", "hmd_cpu_pct", "hmd_gpu_pct", "hmd_ctl_left", "hmd_ctl_right",
+                "batt_hmd", "batt_left", "batt_right", "ping_avg", "ping_max", "ping_loss", "net_tx_mbps", "net_rx_mbps", "net_err", "tcp_retrans", "udp_tx_pps",
+                "udp_rx_err", "gpu_util", "gpu_mem_util", "enc_util", "dec_util", "nvenc_sess", "nvenc_fps", "nvenc_lat_us", "gpu_temp", "gpu_w",
+                "gpu_clk", "mem_clk", "vram_mb", "pstate", "throttle", "gpu_fan_rpm", "gpu_pwr_pct", "gpu_shared_mb", "gpu_vendor",
+                "cpu", "cpu_mhz", "ram_free_mb", "commit_pct", "ac_power", "vrchat_cpu", "vrchat_mb", "vrchat_gpu", "vrserver_cpu", "vrserver_mb",
+                "vrcomp_cpu", "vrcomp_mb", "vrcomp_gpu", "vrserver_enc", "other_enc", "vrc_players", "vrc_err", "vrs_spam"
+            };
+            Check(o, "metrics columns are unique", Columns.Names.Distinct().Count() == Columns.Names.Length);
+            Check(o, "the 1.3.0 columns come first, unchanged", Columns.Names.Take(v13.Length).SequenceEqual(v13),
+                  string.Join(",", Columns.Names.Take(v13.Length).Where((c, i) => c != v13[i])));
+
+            // config.ini
+            string ini = Path.Combine(Path.GetTempPath(), "vrpl_selftest_" + Process.GetCurrentProcess().Id + ".ini");
+            File.WriteAllText(ini, "streamer = ALVR\nopenvr = off\nalvr_port = 8099\n");
+            var c1 = Config.Load(ini);
+            File.WriteAllText(ini, "streamer = unknown\n");
+            var c2 = Config.Load(ini);
+            File.Delete(ini);
+            Check(o, "config.ini streamer, openvr, alvr_port", c1.Streamer == "alvr" && c1.OpenVr == "off" && c1.AlvrPort == 8099 && c2.Streamer == "auto",
+                  c1.Streamer + "/" + c1.OpenVr + "/" + c1.AlvrPort + "/" + c2.Streamer);
+
+            // streamer choice
+            var all = StreamerRegistry.All();
+            foreach (var x in all) x.Bind(core);
+            Check(o, "auto picks Steam Link from the headset's driver name", StreamerRegistry.Choose("auto", all, new List<ProcInfo>(), "vrlink").Id == "steamlink");
+            Check(o, "auto picks ALVR from the headset's driver name", StreamerRegistry.Choose("auto", all, new List<ProcInfo>(), "ALVR").Id == "alvr");
+            Check(o, "auto picks NewLink from the headset's driver name", StreamerRegistry.Choose("auto", all, new List<ProcInfo>(), "newlink").Id == "newlink");
+            Check(o, "a fixed streamer wins over detection", StreamerRegistry.Choose("vd", all, new List<ProcInfo>(), "newlink").Id == "vd");
+            Check(o, "auto with a Virtual Desktop process picks it",
+                  StreamerRegistry.Choose("auto", all.Where(s => s.Id != "newlink").ToArray(), new List<ProcInfo> { new ProcInfo { Name = "VirtualDesktop.Streamer.exe" } }, null).Id == "vd");
+            Check(o, "auto with nothing known picks none",
+                  StreamerRegistry.Choose("auto", all.Where(s => s.Id != "newlink").ToArray(), new List<ProcInfo>(), "lighthouse").Id == "none");
+
+            // NewLink
+            var nl = all.OfType<NewLinkStreamer>().First();
+            string model;
+            var hs = nl.Live.Parse("{\"t\":1,\"source\":\"newlink-app\",\"model\":\"Test HMD\",\"battery\":{\"percent\":76,\"charging\":true,\"tempC\":31.2},"
+                + "\"thermalStatus\":2,\"streaming\":true,\"wifi\":{\"mhz\":5180,\"band\":\"5 GHz\",\"rssiDbm\":-52,\"txMbps\":1201,\"rxMbps\":864},"
+                + "\"displayHz\":90,\"fpsShown\":88.6,\"decodeMs\":3.21,\"networkMbps\":81.2,\"slackP05Ms\":4.5,\"framesReceived\":90,\"framesReplaced\":2}", out model);
+            Expect(o, "NewLink headset app values", hs, "hmd_batt", 76, "hmd_charging", 1, "hmd_thermal", 2, "hmd_rssi", -52, "hmd_fps", 88.6, "hmd_kbps", 81200, "hmd_replaced", 2);
+            bool dstream;
+            var dr = nl.Driver.Parse("{\"streaming\":1,\"presented_fps\":90.0,\"encoded_fps\":89.0,\"encode_ms_avg\":4.10,\"encode_ms_max\":7.20,\"frame_kb\":104.5,"
+                + "\"sent_kbps\":148000,\"target_kbps\":150000,\"waited\":3,\"skipped_busy\":0,\"skipped_network\":1,\"queue_ms\":0.0,\"rtt_ms\":3.40,"
+                + "\"render_px\":2208,\"encode_px\":1632,\"fps\":90,\"codec\":\"hevc\",\"foveated\":1}", out dstream);
+            Expect(o, "NewLink driver values", dr, "drv_fps", 90, "drv_enc_fps", 89, "enc_avg100_ms", 4.1, "enc_cfg_kbps", 75000, "enc_cfg_codec", 2, "drv_rtt_ms", 3.4, "enc_skip_net", 1);
+            var steam = new SortedDictionary<string, string> { { "driver_newlink.eyeSize", "1632" }, { "driver_newlink.bitrateKbps", "75000" }, { "driver_newlink.codec", "hevc" } };
+            var cells = new Dictionary<string, string>();
+            nl.IndexCells(steam, cells);
+            Check(o, "NewLink settings in sessions.csv", cells["resolution"] == "1632" && cells["bitrate_mbps"] == "150" && cells["codec"] == "hevc",
+                  string.Join(", ", cells.Select(kv => kv.Key + "=" + kv.Value)));
+
+            // PICO Connect (log formats of PICO Connect 10.6.6 / Streaming Service 2.2.4.4)
+            var pico = all.OfType<PicoStreamer>().First();
+            pico.Attach(core);
+            var svc = pico.Logs[0];
+            pico.PsServer(svc, "[2026-11-21 05:48:47.865] [PSS] [debug] [12024|50060]video_stream_encoder.cpp:202 OnFrame: 0 1462000 32818586 (x)");
+            pico.PsServer(svc, "[2026-11-21 05:48:47.871] [PSS] [debug] [12024|50060]video_stream_encoder.cpp:230 OnEncodedFrame: 0 1462000 32818592 (x)");
+            pico.PsServer(svc, "[2026-11-21 05:48:47.872] [PSS] [debug] [12024|50060]video_sender.cpp:88 SendEncodedImage: layer= 0, index= 1462000, size= 102400");
+            pico.PsServer(svc, "[2026-11-21 05:48:47.873] [PSS] [info] [12024|50060]encoder.cpp:12 CalculateAverageEncodeTime: average encode time(100 frames): 5");
+            pico.PsServer(svc, "[2026-11-21 05:48:47.874] [PSS] [error] [12024|50060]session.cpp:40 OnPeerError: connection reset");
+            pico.Driver(pico.Logs[1], "[2026-11-21 05:48:48.001] [PSS] [info] [3000|3001]driver.cpp:10 PostPresent: current actual fps: 89.5 history average fps: 90.0");
+            pico.Driver(pico.Logs[1], "[2026-11-21 05:48:48.002] [PSS] [warning] [3000|3001]pose.cpp:20 UpdatePose: enter pose recovery mode, since last: 312ms");
+            var pr = Drain(core);
+            Expect(o, "PICO service and driver logs", pr, "enc_lat_ms", 6, "frame_kb", 100, "enc_avg100_ms", 5, "svc_err", 1, "drv_fps", 89.5, "drv_fps_avg", 90, "pose_rec", 1, "pose_gap_ms", 312);
+            Check(o, "PICO streaming follows its driver's frame rate", pico.IsStreaming(pr) == true);
+            pico.PsServer(svc, "[2026-11-21 05:48:49.000] [PSS] [info] [12024|50060]encoder.cpp:99 SetEncoderParam: codec_config codec_type= 2,codec_mode= 0,w= 1472,h= 1472,bps= 76800,fps= 90,color_format= 0,bitrate_mode= 2,slice_enabled= 0");
+            Check(o, "PICO encoder settings", core.GetState("enc_cfg_w", 0) == 1472 && core.GetState("enc_cfg_kbps", 0) == 76800 && core.GetState("enc_cfg_codec", 0) == 2, core.DumpState());
+            pico.PicoApp(pico.Logs[2], "[Nov-20-2026 22:23:24.790] [info]  receive json event, type: DeviceBatteryVolumesEvent, data: [{\"battery_percent\":81,\"device_type\":\"kDeviceTypeHead\"},{\"battery_percent\":64,\"side\":\"kSideLeft\"}]");
+            Check(o, "PICO Connect batteries", core.GetState("batt_hmd", 0) == 81 && core.GetState("batt_left", 0) == 64, core.DumpState());
+            pico.HmdLine("11-21 05:48:50.000  1000  2000 I PSS     : TryToSendStatics: send streaming statics {video_stream_stats { bitrate_kbps: 25940 frame_rate: 72 total_delay: 40 game_render_time_cost: 8 encode_time_cost: 6 decode_time_cost: 5 transport_delay: 10 width: 1920 height: 1920 } use_wire_network_flag: false}");
+            Expect(o, "PICO headset statistics over adb", Drain(core), "hmd_kbps", 25940, "hmd_fps", 72, "hmd_total_ms", 40, "hmd_decode_ms", 5, "hmd_transport_ms", 10);
+            pico.Detach();
+
+            // ALVR (event JSON of ALVR's dashboard WebSocket)
+            var alvr = all.OfType<AlvrStreamer>().First();
+            alvr.Bind(core);   // no Attach: that would connect to a running ALVR
+            alvr.OnMessage("{\"timestamp\":\"05:48:50.100\",\"event_type\":{\"id\":\"GraphStatistics\",\"data\":{\"total_pipeline_latency_s\":0.042,\"game_time_s\":0.008,"
+                + "\"server_compositor_s\":0.001,\"encoder_s\":0.005,\"network_s\":0.012,\"decoder_s\":0.004,\"decoder_queue_s\":0.001,\"client_compositor_s\":0.002,"
+                + "\"vsync_queue_s\":0.006,\"client_fps\":71.5,\"server_fps\":72.0,\"bitrate_directives\":{\"requested_bitrate_bps\":30000000},\"throughput_bps\":50000000,\"bitrate_bps\":30000000}}}");
+            alvr.OnMessage("{\"timestamp\":\"05:48:50.110\",\"event_type\":{\"id\":\"GraphStatistics\",\"data\":{\"total_pipeline_latency_s\":0.044,\"game_time_s\":0.008,"
+                + "\"encoder_s\":0.007,\"network_s\":0.012,\"decoder_s\":0.004,\"client_fps\":72.5,\"server_fps\":72.0,\"bitrate_bps\":30000000}}}");
+            alvr.OnMessage("{\"timestamp\":\"05:48:50.500\",\"event_type\":{\"id\":\"StatisticsSummary\",\"data\":{\"video_packets_total\":1,\"video_packets_per_sec\":1,"
+                + "\"video_mbytes_total\":1,\"video_mbits_per_sec\":29.5,\"total_latency_ms\":43.0,\"network_latency_ms\":12.0,\"encode_latency_ms\":6.0,"
+                + "\"decode_latency_ms\":4.0,\"client_fps\":72,\"server_fps\":72,\"battery_hmd\":55,\"hmd_plugged\":false}}}");
+            alvr.OnMessage("{\"timestamp\":\"05:48:51.000\",\"event_type\":{\"id\":\"Log\",\"data\":{\"severity\":\"Error\",\"content\":\"Encoder failed\"}}}");
+            var ar = Drain(core);
+            Expect(o, "ALVR statistics", ar, "hmd_total_ms", 43, "hmd_encode_ms", 6, "hmd_transport_ms", 12, "hmd_fps", 72, "drv_fps", 72, "drv_kbps", 30000, "drv_err", 1);
+            Check(o, "ALVR streaming follows its statistics", alvr.IsStreaming(ar) == true);
+            var ae = core.DrainEventsForTest();
+            Check(o, "ALVR errors become events", ae.Any(e => e.Contains("Encoder failed")), string.Join(" | ", ae));
+
+            // Steam Link's driver log (SteamVR's format)
+            var sl = all.OfType<SteamLinkStreamer>().First();
+            Parsers.SteamLink(sl.Logs[0], "Sun Nov 29 2026 15:34:50.443 [Error] - SVLDataLink: link lost");
+            Parsers.SteamLink(sl.Logs[0], "Sun Nov 29 2026 15:34:50.444 [Info] - SVLDriver::Init()");
+            var se = core.DrainEventsForTest();
+            Expect(o, "Steam Link driver errors", Drain(core), "drv_err", 1);
+            Check(o, "Steam Link warnings become events, info lines do not", se.Count == 1 && se[0].Contains("link lost"), string.Join(" | ", se));
+
+            // metrics rows over several seconds: averages, sums, peaks and the worst frame rate
+            var ag = new MetricsAggregator { SampleSec = 3 };
+            DateTime st;
+            Dictionary<string, double> agRow = null;
+            double[] fps = { 90, 60, 89 };
+            for (int i = 0; i < 3; i++)
+                agRow = ag.Add(DateTime.Now, new Dictionary<string, double> { { "drv_fps", fps[i] }, { "pose_rec", 1 }, { "ping_max", 10 * (i + 1) }, { "throttle", 1 << i },
+                                                                              { "vr_reproj", 2 }, { "vr_app_gpu_ms_max", i } }, out st);
+            Expect(o, "3 s metrics row", agRow ?? new Dictionary<string, double>(), "drv_fps", 79.667, "drv_fps_min", 60, "ping_max", 30, "pose_rec", 3, "span_s", 3, "throttle", 7,
+                   "vr_reproj", 6, "vr_app_gpu_ms_max", 2);
+            Check(o, "exit code 0xC0000409 is a crash", ExitCodes.IsCrash(0xC0000409));
+        }
+    }
+}
