@@ -250,15 +250,21 @@ Adding a streamer: derive from `StreamerSource` (detection, logs, `Fill`, `IsStr
 `sessions.csv`), add it to `StreamerRegistry.All()` and `StreamerRegistry.Ids`, fill existing columns where the meaning
 matches, and add samples to the self-test.
 
-## Bundling with NewLink (plan)
+## Bundling with NewLink
 
-VRPL started inside NewLink and stays the logger NewLink uses. NewLink will later bundle a VRPL release built from this
-repository (the files of the portable zip), with `streamer = newlink` and `managed_by = NewLink` in its `config.ini`,
-instead of keeping its own copy of the code:
+VRPL started inside NewLink and is the logger NewLink ships. NewLink does not keep a copy of the code: its build
+(`tools/build-app.ps1` in the NewLink repository) takes the portable zip of a VRPL release, pinned by version and
+SHA-256 in NewLink's `tools/vrpl.json`, puts it next to `NewLink.exe` (`logger\`) and sets `streamer = newlink`,
+`managed_by = NewLink` and `adb_wifi = false` in its `config.ini`.
 
-- NewLink keeps writing `driver-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`) as today; the
-  NewLink source reads them unchanged.
-- NewLink keeps starting `--viewer` / `--open-viewer` and embedding the viewer page; the data folder, the executable name
-  and the named events (`Local\VRPerformanceLogger.*`) stay the same, so a standalone install and NewLink's bundle are
-  the same program and share sessions.
-- A NewLink release pins a VRPL version; changes to the NewLink files' formats are made in both repositories together.
+- NewLink writes `driver-live.json`, `live
+ewlink-headset.json` and `settings.ini` (`sample_sec`); the NewLink source
+  (`src/Streamers/NewLink*.cs`) reads them. A change to one of these formats is made in both repositories together,
+  and the NewLink source keeps reading the previous format until every NewLink release in use writes the new one.
+- NewLink starts the logger without arguments, stops it through `Local\VRPerformanceLogger.Stop`, and opens the viewer
+  with `--viewer` / `--open-viewer`. The data folder, the executable name and the named events
+  (`Local\VRPerformanceLogger.*`) stay the same, so a standalone install and NewLink's bundle are the same program and
+  share sessions.
+- To ship a VRPL change in NewLink: release VRPL (`tools/package.ps1`, then a GitHub release `v<version>` with the
+  installer and the portable zip), then bump `tools/vrpl.json` in NewLink (version and the zip's SHA-256) in a NewLink
+  pull request.
