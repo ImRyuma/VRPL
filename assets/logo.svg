@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 150" width="150" height="150" role="img" aria-label="VR Performance Logger">
+  <defs>
+    <linearGradient id="vrpl-bg" x1="0" y1="0" x2="150" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6d86ff"/>
+      <stop offset="1" stop-color="#a77cf6"/>
+    </linearGradient>
+  </defs>
+  <rect width="150" height="150" rx="34" fill="url(#vrpl-bg)"/>
+  <g transform="translate(75 75) scale(1.12) translate(-75 -77)" fill="none" stroke="#fff" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M38,62 Q38,50 50,50 L100,50 Q112,50 112,62 L112,92 Q112,104 100,104 L88,104 Q82,104 79,97 L75,90 L71,97 Q68,104 62,104 L50,104 Q38,104 38,92 Z"/>
+    <polyline points="50,84 62,84 70,68 80,90 88,76 100,76"/>
+  </g>
+</svg>

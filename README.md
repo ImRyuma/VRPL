@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="112" alt="VR Performance Logger logo"></p>
+
 # VR Performance Logger (VRPL)
 
 A small Windows app that records PC VR sessions so they can be analysed afterwards: which streaming settings hold
@@ -81,7 +83,8 @@ Command line: `--background` (no window at start), `--stop` (ask the running log
 `--shot <png>` (picture of the window 5 s after start, then quit; for docs and checks). Starting the program again while
 it runs opens the running logger's window.
 
-`tools\make-icon.ps1` draws `assets\vrpl.ico` (program, window and installer icon).
+`tools\make-icon.ps1` draws the logo: `assets\vrpl.ico` (program, window and installer icon) and `assets\logo.png`.
+`assets\logo.svg` is the same drawing for the web.
 
 `install.ps1` copies the program, `viewer\`, `locales\` and a default `config.ini` (kept if one exists) to
 `%LOCALAPPDATA%\Programs\VRPerformanceLogger`, adds a Start menu shortcut and starts the logger through Explorer, so it
@@ -239,7 +242,7 @@ viewer\               session viewer page, served by the logger
 locales\              viewer, window and tray texts (en, fr, ja, zh-CN)
 installer\vrpl.iss    installer (Inno Setup 6)
 tools\                package.ps1 (release files in dist\), make-icon.ps1
-assets\vrpl.ico       icon
+assets\               logo (vrpl.ico, logo.svg, logo.png)
 build.ps1, install.ps1, config.ini
 ```
 
