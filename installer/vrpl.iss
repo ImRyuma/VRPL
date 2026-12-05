@@ -35,6 +35,7 @@ OutputBaseFilename=VRPerformanceLogger-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+LicenseFile={#Repo}\LICENSE
 CloseApplications=no
 
 [Languages]
@@ -68,6 +69,7 @@ Source: "{#Repo}\config.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "{#Repo}\viewer\*"; DestDir: "{app}\viewer"; Flags: ignoreversion recursesubdirs
 Source: "{#Repo}\locales\*"; DestDir: "{app}\locales"; Flags: ignoreversion
 Source: "{#Repo}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Repo}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\VR Performance Logger"; Filename: "{app}\VRPerformanceLogger.exe"; WorkingDir: "{app}"

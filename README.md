@@ -267,3 +267,9 @@ SHA-256 in NewLink's `tools/vrpl.json`, puts it next to `NewLink.exe` (`logger\`
 - To ship a VRPL change in NewLink: release VRPL (`tools/package.ps1`, then a GitHub release `v<version>` with the
   installer and the portable zip), then bump `tools/vrpl.json` in NewLink (version and the zip's SHA-256) in a NewLink
   pull request.
+
+## License
+
+VR Performance Logger is free software under the GNU General Public License v3.0 (`LICENSE`). It reads the logs,
+settings and local interfaces of the streaming programs it supports and ships none of their code. SteamVR's
+`openvr_api.dll` is loaded from the SteamVR installed on the PC, not shipped.

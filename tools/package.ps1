@@ -17,7 +17,7 @@ $stage = Join-Path $dist $name
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $repo "bin\VRPerformanceLogger.exe") $stage
-foreach ($f in "config.ini", "README.md", "install.ps1") { Copy-Item (Join-Path $repo $f) $stage }
+foreach ($f in "config.ini", "README.md", "LICENSE", "install.ps1") { Copy-Item (Join-Path $repo $f) $stage }
 foreach ($d in "viewer", "locales") { Copy-Item (Join-Path $repo $d) (Join-Path $stage $d) -Recurse }
 $zip = Join-Path $dist "$name-portable.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }

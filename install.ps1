@@ -42,7 +42,7 @@ if ($oldStartup) { $Autostart = $true }   # keep starting at logon if the old on
 $exe = Join-Path $dest "VRPerformanceLogger.exe"
 if ((Resolve-Path $built).Path -ne $exe) { Copy-Item $built $exe -Force }
 if (-not (Test-Path (Join-Path $dest "config.ini"))) { Copy-Item (Join-Path $PSScriptRoot "config.ini") $dest }
-foreach ($f in "README.md", "build.ps1", "install.ps1") {
+foreach ($f in "README.md", "LICENSE", "build.ps1", "install.ps1") {
     $from = Join-Path $PSScriptRoot $f
     if ((Test-Path $from) -and ((Resolve-Path $from).Path -ne (Join-Path $dest $f))) { Copy-Item $from $dest -Force }
 }
