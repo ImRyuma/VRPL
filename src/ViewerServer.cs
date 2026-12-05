@@ -173,7 +173,7 @@ namespace VRPerformanceLogger
             string[] parts = path.Split('/');   // "", "api", "session", id, file
             if (parts.Length == 5 && parts[2] == "session" && SessionId.IsMatch(parts[3]))
             {
-                string dir = Path.Combine(dataDir, "sessions", parts[3]);
+                string dir = SessionStore.DirOf(dataDir, parts[3]);
                 long from = 0;
                 string f;
                 if (args.TryGetValue("from", out f)) long.TryParse(f, out from);
@@ -220,28 +220,25 @@ namespace VRPerformanceLogger
 
         string SessionList()
         {
-            string root = Path.Combine(dataDir, "sessions");
             string current = currentSessionDir();
             var items = new List<string>();
-            if (Directory.Exists(root))
+            var all = SessionStore.All(dataDir);
+            all.Reverse();   // newest first
+            foreach (var p in all)
             {
-                foreach (string d in Directory.GetDirectories(root).OrderByDescending(x => x, StringComparer.Ordinal))
+                string id = p.Key, d = p.Value;
+                string summary = "null";
+                try
                 {
-                    string id = Path.GetFileName(d);
-                    if (!SessionId.IsMatch(id)) continue;
-                    string summary = "null";
-                    try
-                    {
-                        string sj = Path.Combine(d, "session.json");
-                        if (File.Exists(sj)) summary = File.ReadAllText(sj, Encoding.UTF8).Trim();
-                    }
-                    catch { }
-                    // Without a recording in this process (standalone viewer), a session is live if it is still being written.
-                    bool live = current != null
-                        ? string.Equals(Path.GetFullPath(current), Path.GetFullPath(d), StringComparison.OrdinalIgnoreCase)
-                        : summary.Contains("\"status\": \"recording\"") && RecentlyWritten(Path.Combine(d, "metrics.csv"));
-                    items.Add(Json.Obj("id", id, "live", live, "summary", new JsonRaw(summary.Length > 0 ? summary : "null")));
+                    string sj = Path.Combine(d, "session.json");
+                    if (File.Exists(sj)) summary = File.ReadAllText(sj, Encoding.UTF8).Trim();
                 }
+                catch { }
+                // Without a recording in this process (standalone viewer), a session is live if it is still being written.
+                bool live = current != null
+                    ? string.Equals(Path.GetFullPath(current), Path.GetFullPath(d), StringComparison.OrdinalIgnoreCase)
+                    : summary.Contains("\"status\": \"recording\"") && RecentlyWritten(Path.Combine(d, "metrics.csv"));
+                items.Add(Json.Obj("id", id, "live", live, "summary", new JsonRaw(summary.Length > 0 ? summary : "null")));
             }
             return "[" + string.Join(",", items) + "]";
         }

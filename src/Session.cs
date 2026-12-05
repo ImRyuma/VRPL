@@ -130,8 +130,8 @@ namespace VRPerformanceLogger
         {
             Start = start;
             MidSession = mid;
-            Id = start.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-            Dir = Path.Combine(dataDir, "sessions", Id);
+            Id = SessionStore.IdOf(start);
+            Dir = SessionStore.DirOf(dataDir, Id);
             Directory.CreateDirectory(Path.Combine(Dir, "raw"));
             Directory.CreateDirectory(Path.Combine(Dir, "snapshots"));
             metrics = Open(Path.Combine(Dir, "metrics.csv"));
@@ -361,28 +361,119 @@ namespace VRPerformanceLogger
         }
     }
 
+    /// <summary>
+    /// Where sessions live: one folder per day (sessions\yyyy-MM-dd, year first so the folders sort by date), holding one
+    /// folder per session named after its start time (HH-mm-ss). A session's id stays yyyyMMdd_HHmmss (sessions.csv, viewer).
+    /// </summary>
+    internal static class SessionStore
+    {
+        const string IdFormat = "yyyyMMdd_HHmmss", DayFormat = "yyyy-MM-dd", TimeFormat = "HH-mm-ss";
+
+        public static string Root(string dataDir) { return Path.Combine(dataDir, "sessions"); }
+
+        public static string IdOf(DateTime start) { return start.ToString(IdFormat, CultureInfo.InvariantCulture); }
+
+        static bool Parse(string s, string format, out DateTime t)
+        {
+            return DateTime.TryParseExact(s, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out t);
+        }
+
+        static string DayDir(string dataDir, DateTime t)
+        {
+            return Path.Combine(Root(dataDir), t.ToString(DayFormat, CultureInfo.InvariantCulture), t.ToString(TimeFormat, CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>The folder of a session id (null when it is not one). A session not yet moved to its day folder is read where it is.</summary>
+        public static string DirOf(string dataDir, string id)
+        {
+            DateTime t;
+            if (id == null || !Parse(id, IdFormat, out t)) return null;
+            string dir = DayDir(dataDir, t), flat = Path.Combine(Root(dataDir), id);
+            return !Directory.Exists(dir) && Directory.Exists(flat) ? flat : dir;
+        }
+
+        /// <summary>Every session folder with its id, oldest first.</summary>
+        public static List<KeyValuePair<string, string>> All(string dataDir)
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            string root = Root(dataDir);
+            if (!Directory.Exists(root)) return list;
+            foreach (string d in Directory.GetDirectories(root))
+            {
+                string name = Path.GetFileName(d);
+                DateTime day, t;
+                if (Parse(name, DayFormat, out day))
+                {
+                    foreach (string s in Directory.GetDirectories(d))
+                        if (Parse(Path.GetFileName(s), TimeFormat, out t)) list.Add(new KeyValuePair<string, string>(IdOf(day.Date + t.TimeOfDay), s));
+                }
+                else if (Parse(name, IdFormat, out t)) list.Add(new KeyValuePair<string, string>(name, d));
+            }
+            return list.OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
+        }
+
+        /// <summary>
+        /// Moves the sessions of older versions (sessions\yyyyMMdd_HHmmss) into their day folder. A folder that cannot move
+        /// (still open by an older logger) stays and is read where it is; the next start tries again. Returns a log line or null.
+        /// </summary>
+        public static string Migrate(string dataDir)
+        {
+            string root = Root(dataDir);
+            if (!Directory.Exists(root)) return null;
+            int moved = 0, left = 0;
+            foreach (string d in Directory.GetDirectories(root))
+            {
+                DateTime t;
+                if (!Parse(Path.GetFileName(d), IdFormat, out t)) continue;
+                string dst = DayDir(dataDir, t);
+                try
+                {
+                    if (Directory.Exists(dst)) { left++; continue; }
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    Directory.Move(d, dst);
+                    moved++;
+                }
+                catch (Exception ex) { left++; Log.ErrorOnce("migrate:" + d, "could not move " + d + " to its day folder", ex); }
+            }
+            return moved + left == 0 ? null : "sessions moved to day folders: " + moved + (left > 0 ? ", left in place: " + left : "");
+        }
+
+        /// <summary>Deletes a session's day folder once it holds nothing more.</summary>
+        public static void RemoveEmptyDay(string sessionDir)
+        {
+            try
+            {
+                string day = Path.GetDirectoryName(sessionDir);
+                DateTime t;
+                if (Parse(Path.GetFileName(day), DayFormat, out t) && Directory.Exists(day) && !Directory.EnumerateFileSystemEntries(day).Any())
+                    Directory.Delete(day);
+            }
+            catch { }
+        }
+    }
+
     internal static class Retention
     {
         public static void Run(string dataDir, int days, long maxMB, string currentDir)
         {
-            string root = Path.Combine(dataDir, "sessions");
-            if (!Directory.Exists(root)) return;
-            var dirs = Directory.GetDirectories(root).OrderBy(d => d, StringComparer.Ordinal).ToList();
-            var sizes = dirs.ToDictionary(d => d, DirSize);
+            if (!Directory.Exists(SessionStore.Root(dataDir))) return;
+            var all = SessionStore.All(dataDir);   // oldest first
+            var sizes = all.ToDictionary(p => p.Value, p => DirSize(p.Value));
             long total = sizes.Values.Sum();
-            foreach (string d in dirs)
+            foreach (var p in all)
             {
+                string d = p.Value;
                 if (string.Equals(d, currentDir, StringComparison.OrdinalIgnoreCase)) continue;
                 DateTime t;
-                bool old = DateTime.TryParseExact(Path.GetFileName(d), "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)
+                bool old = DateTime.TryParseExact(p.Key, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)
                            && (DateTime.Now - t).TotalDays > days;
                 if (!old && total <= maxMB * 1048576L) continue;
-                try { Directory.Delete(d, true); total -= sizes[d]; Log.Info("retention: deleted " + d); }
+                try { Directory.Delete(d, true); total -= sizes[d]; SessionStore.RemoveEmptyDay(d); Log.Info("retention: deleted " + d); }
                 catch (Exception ex) { Log.ErrorOnce("ret:" + d, "retention delete failed", ex); }
             }
             // A session that was cut by a crash or a shutdown keeps uncompressed raw logs: compress them now.
-            foreach (string d in Directory.GetDirectories(root))
-                if (!string.Equals(d, currentDir, StringComparison.OrdinalIgnoreCase)) Session.CompressRaw(d);
+            foreach (var p in SessionStore.All(dataDir))
+                if (!string.Equals(p.Value, currentDir, StringComparison.OrdinalIgnoreCase)) Session.CompressRaw(p.Value);
             string bg = Path.Combine(dataDir, "background");
             if (Directory.Exists(bg))
                 foreach (string f in Directory.GetFiles(bg, "events_*.jsonl"))

@@ -58,6 +58,8 @@ namespace VRPerformanceLogger
             Directory.CreateDirectory(cfg.DataDir);
             Log.Init(cfg.DataDir, opt.ViewerOnly ? "viewer.log" : "logger.log");
             if (moved != null) Log.Info(moved);
+            string days = opt.SelfTest ? null : SessionStore.Migrate(cfg.DataDir);
+            if (days != null) Log.Info(days);
             Log.ToConsole = opt.Console;
             if (opt.SelfTest) return SelfTest.Run(cfg, opt.HmdSample);
             if (opt.ViewerOnly) return RunViewer(cfg, opt);
@@ -509,6 +511,23 @@ namespace VRPerformanceLogger
             Check(o, "metrics columns are unique", Columns.Names.Distinct().Count() == Columns.Names.Length);
             Check(o, "the 1.3.0 columns come first, unchanged", Columns.Names.Take(v13.Length).SequenceEqual(v13),
                   string.Join(",", Columns.Names.Take(v13.Length).Where((c, i) => c != v13[i])));
+
+            // sessions: one folder per day; a session of an older version moves into it and keeps its id
+            string sd = Path.Combine(Path.GetTempPath(), "vrpl_selftest_sessions_" + Process.GetCurrentProcess().Id);
+            string flat = Path.Combine(sd, "sessions", "20261205_143005"), day = Path.Combine(sd, "sessions", "2026-12-05", "14-30-05");
+            Directory.CreateDirectory(flat);
+            File.WriteAllText(Path.Combine(flat, "session.json"), "{}");
+            Directory.CreateDirectory(Path.Combine(sd, "sessions", "2026-12-04", "23-59-59"));
+            SessionStore.Migrate(sd);
+            var stored = SessionStore.All(sd);
+            Check(o, "sessions move to day folders and keep their id", !Directory.Exists(flat) && File.Exists(Path.Combine(day, "session.json"))
+                  && SessionStore.DirOf(sd, "20261205_143005") == day && stored.Count == 2 && stored[0].Key == "20261204_235959"
+                  && stored[1].Key == "20261205_143005" && stored[1].Value == day && SessionStore.IdOf(new DateTime(2026, 12, 5, 14, 30, 5)) == "20261205_143005",
+                  string.Join(";", stored.Select(p => p.Key + "=" + p.Value)));
+            Directory.Delete(day, true);
+            SessionStore.RemoveEmptyDay(day);
+            Check(o, "an empty day folder is removed", !Directory.Exists(Path.GetDirectoryName(day)) && Directory.Exists(Path.Combine(sd, "sessions", "2026-12-04")));
+            Directory.Delete(sd, true);
 
             // config.ini
             string ini = Path.Combine(Path.GetTempPath(), "vrpl_selftest_" + Process.GetCurrentProcess().Id + ".ini");

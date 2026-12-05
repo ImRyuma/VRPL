@@ -162,7 +162,8 @@ Restart the logger after a change.
 
 ```
 sessions.csv                      one row per session: streamer, its settings, key results
-sessions\<yyyyMMdd_HHmmss>\
+sessions\<yyyy-MM-dd>\             one folder per day
+  <HH-mm-ss>\                     one folder per session, by start time (its id in sessions.csv: yyyyMMdd_HHmmss)
   session.json                    machine, versions, streamer (static.streamer), settings, counts, statistics
   metrics.csv                     one row every sample_sec seconds (columns above)
   events.jsonl                    one JSON object per line: what happened, when, from which source
@@ -172,6 +173,9 @@ sessions\<yyyyMMdd_HHmmss>\
 background\events_<date>.jsonl    events outside sessions
 logger.log                        the logger's own log
 ```
+
+Sessions recorded by older versions (`sessions\<yyyyMMdd_HHmmss>\`) move into their day folder when the logger or the viewer
+starts. One still held open by an older logger stays where it is, is read there, and moves at the next start.
 
 An incident folder is written a few seconds after: a crash exit code of a VR or streamer process, a new crash dump, a
 display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze (throughput collapse,
