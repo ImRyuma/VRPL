@@ -13,10 +13,19 @@ the GPU, CPU, memory, network and VRChat context to every session.
   developers.
 - Everything stays on the PC. The session viewer is a local, read-only web page.
 
+<p align="center">
+  <img src="docs/window.png" width="420" alt="The VR Performance Logger window: state, recent sessions and settings">
+</p>
+
+![The session viewer: frame rates, encode time, ping and GPU load over a 48-minute session, with a freeze alert, a user mark and world changes above the chart](docs/viewer.png)
+
+<sub>Screenshots made with sample data.</sub>
+
 ## Use
 
-- Install it with `VRPerformanceLogger-<version>-setup.exe` (no administrator rights), or unzip the portable zip
-  anywhere and run `VRPerformanceLogger.exe`.
+- [Download the latest release](https://github.com/ImRyuma/VRPL/releases/latest). Install it with
+  `VRPerformanceLogger-<version>-setup.exe` (no administrator rights), or unzip the portable zip anywhere and run
+  `VRPerformanceLogger.exe`.
 - Starting it opens its window. Closing the window keeps the logger running in the notification area, where a dot
   shows its state: grey = waiting for SteamVR, green = recording, orange = an incident was captured in the last
   10 minutes. Click the dot to open the window again; **Quit** (window or tray menu) stops it.
@@ -243,6 +252,7 @@ locales\              viewer, window and tray texts (en, fr, ja, zh-CN)
 installer\vrpl.iss    installer (Inno Setup 6)
 tools\                package.ps1 (release files in dist\), make-icon.ps1
 assets\               logo (vrpl.ico, logo.svg, logo.png)
+docs\                 screenshots for this README (sample data)
 build.ps1, install.ps1, config.ini
 ```
 
