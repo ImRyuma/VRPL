@@ -257,8 +257,7 @@ VRPL started inside NewLink and is the logger NewLink ships. NewLink does not ke
 SHA-256 in NewLink's `tools/vrpl.json`, puts it next to `NewLink.exe` (`logger\`) and sets `streamer = newlink`,
 `managed_by = NewLink` and `adb_wifi = false` in its `config.ini`.
 
-- NewLink writes `driver-live.json`, `live
-ewlink-headset.json` and `settings.ini` (`sample_sec`); the NewLink source
+- NewLink writes `driver-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`); the NewLink source
   (`src/Streamers/NewLink*.cs`) reads them. A change to one of these formats is made in both repositories together,
   and the NewLink source keeps reading the previous format until every NewLink release in use writes the new one.
 - NewLink starts the logger without arguments, stops it through `Local\VRPerformanceLogger.Stop`, and opens the viewer
