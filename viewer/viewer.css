@@ -32,6 +32,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .series { overflow-x: hidden; }
 .series label { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; white-space: nowrap; }
 .series label.focus span { font-weight: 600; text-decoration: underline; }
+.series label.nodata { opacity: 0.4; cursor: help; }
+.series label.nodata input { cursor: help; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; background: var(--line); }
 .series label span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .charts { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

@@ -6,7 +6,8 @@ $bin = Join-Path $PSScriptRoot "bin"
 New-Item -ItemType Directory -Force $bin | Out-Null
 $sources = Get-ChildItem (Join-Path $PSScriptRoot "src") -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
 $out = Join-Path $bin "VRPerformanceLogger.exe"
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /warn:4 "/out:$out" `
+$icon = Join-Path $PSScriptRoot "assets\vrpl.ico"
+& $csc /nologo /target:winexe /platform:x64 /optimize+ /warn:4 "/out:$out" "/win32icon:$icon" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
     $sources
 if ($LASTEXITCODE -ne 0) { throw "build failed" }

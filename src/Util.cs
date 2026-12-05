@@ -261,10 +261,43 @@ namespace VRPerformanceLogger
             "VirtualDesktop.Streamer", "VirtualDesktop.Service"
         };
 
+        /// <summary>Who starts and stops the logger: empty when installed on its own, "NewLink" when NewLink bundles it.</summary>
+        public string ManagedBy = "";
+        /// <summary>Interface language: auto | en | fr | ja | zh-CN (Texts).</summary>
+        public string Language = "auto";
+
+        /// <summary>Keys the window changes. They are saved to user.ini in the data folder and win over config.ini.</summary>
+        public static readonly string[] UserKeys = { "streamer", "sample_sec", "language" };
+
         public static Config Load(string file)
         {
             var c = new Config();
-            if (!File.Exists(file)) return c;
+            c.Read(file, null);
+            return c;
+        }
+
+        /// <summary>The window's settings file, in the data folder (read after config.ini).</summary>
+        public string UserFile { get { return Path.Combine(DataDir, "user.ini"); } }
+
+        public void LoadUser() { Read(UserFile, UserKeys); }
+
+        /// <summary>Writes the window's settings to user.ini in one step.</summary>
+        public void SaveUser()
+        {
+            var sb = new StringBuilder("# Written by the VR Performance Logger window. These keys win over config.ini.\r\n");
+            sb.Append("streamer = ").Append(Streamer).Append("\r\n");
+            sb.Append("sample_sec = ").Append(SampleSec).Append("\r\n");
+            sb.Append("language = ").Append(Language).Append("\r\n");
+            Directory.CreateDirectory(DataDir);
+            string tmp = UserFile + ".tmp";
+            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+            if (File.Exists(UserFile)) File.Replace(tmp, UserFile, null); else File.Move(tmp, UserFile);
+        }
+
+        void Read(string file, string[] only)
+        {
+            var c = this;
+            if (!File.Exists(file)) return;
             foreach (string raw in File.ReadAllLines(file))
             {
                 string line = raw.Trim();
@@ -276,9 +309,14 @@ namespace VRPerformanceLogger
                 int hash = v.IndexOf(" #", StringComparison.Ordinal);
                 if (hash >= 0) v = v.Substring(0, hash).Trim();
                 v = Environment.ExpandEnvironmentVariables(v);
+                if (only != null && !only.Contains(k)) continue;
                 int n;
                 switch (k)
                 {
+                    case "managed_by": c.ManagedBy = v; break;
+                    case "language":
+                        c.Language = Texts.Languages.FirstOrDefault(l => l.Equals(v, StringComparison.OrdinalIgnoreCase)) ?? "auto";
+                        break;
                     case "data_dir": if (v.Length > 0) c.DataDir = v; break;
                     case "headset_ip": c.HeadsetIp = v; break;
                     case "ping_hz": if (int.TryParse(v, out n)) c.PingHz = Math.Max(0, Math.Min(10, n)); break;
@@ -302,7 +340,6 @@ namespace VRPerformanceLogger
                         break;
                 }
             }
-            return c;
         }
     }
 

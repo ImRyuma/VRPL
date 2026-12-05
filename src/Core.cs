@@ -19,7 +19,7 @@ namespace VRPerformanceLogger
     /// </summary>
     internal sealed class Core
     {
-        public const string Version = "2.0.0";
+        public const string Version = "2.1.0";
 
         static readonly HashSet<string> KeyProcs = new HashSet<string>
         {
@@ -101,7 +101,8 @@ namespace VRPerformanceLogger
             settings = new SettingsWatcher(this);
             evw = new EventWatchers(this);
             // With "auto" any streamer may show up, so every streamer's crash folder is watched.
-            dumps = new DumpWatcher(this, streamers.Where(x => cfg.Streamer == "auto" || x.Id == cfg.Streamer).SelectMany(x => x.CrashFolders));
+            // Every streamer's crash folder is watched: "auto" may pick any of them, and the window can change the setting.
+            dumps = new DumpWatcher(this, streamers.SelectMany(x => x.CrashFolders));
             if (cfg.Adb != "off") adb = new AdbCollector(this, cfg.AdbPath, cfg.AdbWifi);
 
             string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -131,6 +132,31 @@ namespace VRPerformanceLogger
         public StreamerSource Streamer { get { return streamer; } }
         public SettingsWatcher Settings { get { return settings; } }
         public OpenVrBaseline OpenVr { get { return openvr; } }
+        /// <summary>The session being recorded, or null (read by the window).</summary>
+        public Session CurrentSession { get { return session; } }
+        /// <summary>Last measured ping to the headset in ms, NaN when unknown.</summary>
+        public double LastPing { get { return lastPing; } }
+        /// <summary>Seconds per metrics row in use (config, window or NewLink).</summary>
+        public int SampleSecNow { get { return agg.SampleSec; } }
+
+        /// <summary>The window changed the streamer setting: applies now, on the core thread.</summary>
+        public void SetStreamerSetting(string id)
+        {
+            Post(() =>
+            {
+                if (Cfg.Streamer == id) return;
+                Cfg.Streamer = id;
+                lastStreamerCheckUtc = DateTime.MinValue;
+                if (id != "auto") SelectStreamer(StreamerRegistry.Choose(id, streamers, null, null), "window");
+                else Log.Info("streamer setting: auto");
+            });
+        }
+
+        /// <summary>The window changed the row interval: applies now, without cutting the session.</summary>
+        public void SetSampleSecSetting(int sec)
+        {
+            Post(() => { Cfg.SampleSec = sec; SetSampleSec(sec, "window"); });
+        }
 
         // ------------------------------------------------------------------ streamer source
 

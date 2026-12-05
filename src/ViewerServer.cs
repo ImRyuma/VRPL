@@ -51,7 +51,7 @@ namespace VRPerformanceLogger
         }
 
         /// <summary>Installed next to the exe; when run from the repository's bin folder, one level up.</summary>
-        static string FindDir(string name)
+        internal static string FindDir(string name)
         {
             string app = AppDomain.CurrentDomain.BaseDirectory;
             foreach (string c in new[] { Path.Combine(app, name), Path.Combine(app, "..", name), Path.Combine(app, "..", "..", name) })

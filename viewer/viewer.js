@@ -131,6 +131,7 @@
     cursorT = null; pinned = false; view = null;
     setStatus(t("viewer.loading"));
     await pull();
+    refreshAvailability();
     const live = !!session.live;
     $("live").hidden = !live;
     $("followWrap").hidden = !live;
@@ -142,6 +143,7 @@
       const last = times[times.length - 1];
       const atEnd = view && last && view[1] >= last - 1500;
       try { await pull(); } catch (_) { return; }
+      refreshAvailability();
       if ($("follow").checked && atEnd && view && times.length) {
         const span = view[1] - view[0];
         view = [times[times.length - 1] - span, times[times.length - 1]];
@@ -214,6 +216,21 @@
     return i < 0 ? null : PALETTE[i % PALETTE.length];
   }
 
+  // Columns with at least one value in this session; the others are greyed out in the list (the streamer or the
+  // hardware does not give that measure). Null before a session is loaded.
+  let available = null;
+  function availability() {
+    if (!times.length) return null;
+    return new Set(SERIES.map((s) => s.key).filter((k) => (cols[k] || []).some(Number.isFinite)));
+  }
+  function refreshAvailability() {
+    const next = availability();
+    const sig = (x) => (x ? [...x].sort().join(",") : "");
+    if (sig(next) === sig(available) && !next === !available) return;
+    available = next;
+    renderSeriesList();
+  }
+
   function renderSeriesList() {
     const box = $("series");
     box.innerHTML = "";
@@ -226,11 +243,13 @@
         box.appendChild(h);
       }
       const label = document.createElement("label");
-      label.className = s.key === focusKey && selected.includes(s.key) ? "focus" : "";
-      label.title = t("viewer.focus.hint");
+      const missing = available && !available.has(s.key);
+      label.className = missing ? "nodata" : s.key === focusKey && selected.includes(s.key) ? "focus" : "";
+      label.title = missing ? t("viewer.series.nodata") : t("viewer.focus.hint");
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = selected.includes(s.key);
+      cb.disabled = !!missing;
       cb.addEventListener("change", () => {
         if (cb.checked) { selected.push(s.key); focusKey = s.key; }
         else { selected = selected.filter((k) => k !== s.key); if (focusKey === s.key) focusKey = selected[0] || null; }
@@ -603,7 +622,9 @@
     await Promise.all(langs.map(async (l) => { try { names[l] = (await (await fetch("/locales/" + l + ".json")).json())["language.name"] || l; } catch (_) { names[l] = l; } }));
     const nav = (navigator.language || "en").toLowerCase();
     const auto = nav.startsWith("zh") ? "zh-CN" : langs.includes(nav.split("-")[0]) ? nav.split("-")[0] : "en";
-    const lang = store.get("lang", auto);
+    // The logger's window passes its language (?lang=) and the session to show (?s=).
+    const params = new URLSearchParams(location.search);
+    const lang = langs.includes(params.get("lang")) ? params.get("lang") : store.get("lang", auto);
     const ls = $("lang");
     ls.innerHTML = langs.map((l) => `<option value="${l}">${esc(names[l])}</option>`).join("");
     ls.value = langs.includes(lang) ? lang : "en";
@@ -617,7 +638,9 @@
     sel.addEventListener("change", () => loadSession(sel.value).catch((e) => setStatus(t("viewer.error", { msg: e.message }))));
     if (!sessions.length) { setStatus(t("viewer.nosession")); draw(); return; }
     setInterval(() => get("/api/ping").catch(() => setStatus(t("viewer.offline"))), 60000);
-    await loadSession(sessions[0].id).catch((e) => setStatus(t("viewer.error", { msg: e.message })));
+    const want = sessions.find((s) => s.id === params.get("s"));
+    sel.value = (want || sessions[0]).id;
+    await loadSession(sel.value).catch((e) => setStatus(t("viewer.error", { msg: e.message })));
   }
   start();
 })();

@@ -1,6 +1,6 @@
 # VR Performance Logger (VRPL)
 
-A small Windows tray app that records PC VR sessions so they can be analysed afterwards: which streaming settings hold
+A small Windows app that records PC VR sessions so they can be analysed afterwards: which streaming settings hold
 up best, and what happens right before a freeze, a stutter or a crash. It works with the common PC VR streamers
 (NewLink, PICO Connect, ALVR, Virtual Desktop, Steam Link) and with wired headsets, and adds SteamVR's own frame timing,
 the GPU, CPU, memory, network and VRChat context to every session.
@@ -13,13 +13,31 @@ the GPU, CPU, memory, network and VRChat context to every session.
 
 ## Use
 
-- Start **VR Performance Logger** from the Start menu. A dot appears in the notification area:
-  grey = waiting for SteamVR, green = recording, orange = an incident was captured in the last 10 minutes.
+- Install it with `VRPerformanceLogger-<version>-setup.exe` (no administrator rights), or unzip the portable zip
+  anywhere and run `VRPerformanceLogger.exe`.
+- Starting it opens its window. Closing the window keeps the logger running in the notification area, where a dot
+  shows its state: grey = waiting for SteamVR, green = recording, orange = an incident was captured in the last
+  10 minutes. Click the dot to open the window again; **Quit** (window or tray menu) stops it.
+- By default it starts with Windows, hidden in the notification area (`--background`). It does nothing until SteamVR
+  runs, so it costs almost nothing in between.
 - A session is recorded from the moment `vrserver.exe` (SteamVR) starts until it has been closed for 20 seconds.
   Starting the logger while SteamVR already runs records from that point.
 - **Ctrl+Alt+M** (or the tray menu) marks "something went wrong now". A short sound confirms it in the headset.
   Use it right after a freeze, a stutter or a visual glitch: the analysis starts from these marks.
-- Double-click the icon (or **Open session viewer** in its menu) to open the session viewer in the browser.
+- **Open session viewer** (window or tray menu) opens the viewer in the browser; double-click a session in the window
+  to open that one.
+
+### Window
+
+- The state: waiting for SteamVR, or recording with its duration, the streamer in use, SteamVR's connection, the
+  headset ping and the incidents so far.
+- Buttons: open the viewer, mark an issue, open the session folder.
+- The recent sessions (from `sessions.csv`): start, duration, streamer, frame rate, incidents, crashes.
+- Settings, applied at once without cutting the session: streaming program (automatic or a fixed one), measure interval
+  (`sample_sec`), language (Windows' language or English, French, Japanese, Simplified Chinese), start with Windows.
+  They are saved to `user.ini` in the data folder and win over `config.ini`.
+- When another program starts the logger (`managed_by` in `config.ini`, set by NewLink's bundle), the window does not
+  open at start and the "start with Windows" option is left to that program.
 
 ### Session viewer
 
@@ -32,12 +50,15 @@ the events around that moment. The summary line shows the streamer and its strea
 - Move the mouse to read values; click to pin the cursor, Esc to release it; arrow keys move it by 1 s (Shift: 10 s).
 - Triangles above the chart mark your Ctrl+Alt+M marks, freeze alerts, incidents, crashes, settings, streamer and
   world changes; hover for details, click to jump there.
+- Curves with no value in the session are greyed out: the streamer or the hardware does not give that measure (hover
+  for the reason).
 - A session being recorded is followed live. Texts in English, French, Japanese and Simplified Chinese.
 
 Nothing runs until the viewer is opened: the logger then starts a small read-only web server on 127.0.0.1 (random
 port, random key in the URL, Host header checked) that stops 15 minutes after the page is closed.
 `VRPerformanceLogger.exe --viewer` opens the viewer without recording (`--no-browser` writes the URL to
-`viewer-standalone.url` in the data folder instead). `--open-viewer` asks the running logger to open its viewer.
+`viewer-standalone.url` in the data folder instead). `--open-viewer` asks the running logger to open its viewer. The
+viewer URL takes `lang=` (en, fr, ja, zh-CN) and `s=<session id>`.
 
 ## Install, build, check
 
@@ -45,7 +66,22 @@ port, random key in the URL, Host header checked) that stops 15 minutes after th
 powershell -ExecutionPolicy Bypass -File build.ps1
 powershell -ExecutionPolicy Bypass -File install.ps1            # add -Autostart to start it at logon
 bin\VRPerformanceLogger.exe --selftest | more
+powershell -ExecutionPolicy Bypass -File tools\package.ps1      # dist\: installer (Inno Setup 6) and portable zip
 ```
+
+The installer (`installer\vrpl.iss`) installs for the current user in `%LOCALAPPDATA%\Programs\VRPerformanceLogger`
+(the folder `install.ps1` uses, so it updates a script install), in English, French or Japanese. It adds a Start menu
+shortcut, optionally a desktop one, and the "start with Windows" value
+(`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VRPerformanceLogger`, the one the window's checkbox sets). Before it
+replaces the files, and before uninstalling, it asks a running logger to close its session and quit (named event
+`Local\VRPerformanceLogger.Stop`, any version). `config.ini` is kept on update. Uninstalling keeps the recorded sessions.
+`package.ps1` prints the SHA-256 of both files.
+
+Command line: `--background` (no window at start), `--stop` (ask the running logger to quit and wait up to 30 s),
+`--shot <png>` (picture of the window 5 s after start, then quit; for docs and checks). Starting the program again while
+it runs opens the running logger's window.
+
+`tools\make-icon.ps1` draws `assets\vrpl.ico` (program, window and installer icon).
 
 `install.ps1` copies the program, `viewer\`, `locales\` and a default `config.ini` (kept if one exists) to
 `%LOCALAPPDATA%\Programs\VRPerformanceLogger`, adds a Start menu shortcut and starts the logger through Explorer, so it
@@ -156,7 +192,9 @@ statistics always use every second.
 | `sample_sec` | `1` | seconds per `metrics.csv` row, 1 to 30 |
 | `watch` | SteamVR, VRChat, VR tools, the streamers | processes whose start and exit are recorded |
 
-Restart the logger after a change.
+Restart the logger after a change. The window changes `streamer`, `sample_sec` and `language` (Windows' language when
+`auto`) without a restart and saves them to `user.ini` in the data folder, which wins over `config.ini` for these
+keys. `managed_by` (empty by default) names the program that starts and stops the logger, such as NewLink.
 
 ## What is recorded
 
@@ -198,7 +236,10 @@ src\                  the logger (C#, .NET Framework 4.8)
 src\Streamers\        one source per streamer (StreamerSource.cs: the interface and the auto choice)
 src\OpenVrBaseline.cs SteamVR's frame timing through OpenVR
 viewer\               session viewer page, served by the logger
-locales\              viewer texts (en, fr, ja, zh-CN)
+locales\              viewer, window and tray texts (en, fr, ja, zh-CN)
+installer\vrpl.iss    installer (Inno Setup 6)
+tools\                package.ps1 (release files in dist\), make-icon.ps1
+assets\vrpl.ico       icon
 build.ps1, install.ps1, config.ini
 ```
 
@@ -209,7 +250,8 @@ matches, and add samples to the self-test.
 ## Bundling with NewLink (plan)
 
 VRPL started inside NewLink and stays the logger NewLink uses. NewLink will later bundle a VRPL release built from this
-repository, installed with `streamer = newlink` in its `config.ini`, instead of keeping its own copy of the code:
+repository (the files of the portable zip), with `streamer = newlink` and `managed_by = NewLink` in its `config.ini`,
+instead of keeping its own copy of the code:
 
 - NewLink keeps writing `driver-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`) as today; the
   NewLink source reads them unchanged.

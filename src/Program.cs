@@ -20,9 +20,9 @@ namespace VRPerformanceLogger
     {
         sealed class Options
         {
-            public bool SelfTest, Console, NoTray, OpenViewer, NoBrowser, ViewerOnly;
+            public bool SelfTest, Console, NoTray, OpenViewer, NoBrowser, ViewerOnly, Background, Stop;
             public int DurationSec, TestMarkSec;
-            public string DataDir, HmdSample;
+            public string DataDir, HmdSample, Shot;
 
             public static Options Parse(string[] args)
             {
@@ -40,6 +40,9 @@ namespace VRPerformanceLogger
                     else if (a == "--open-viewer") o.OpenViewer = true;
                     else if (a == "--no-browser") o.NoBrowser = true;
                     else if (a == "--viewer") o.ViewerOnly = true;
+                    else if (a == "--background") o.Background = true;
+                    else if (a == "--stop") o.Stop = true;
+                    else if (a == "--shot" && i + 1 < args.Length) o.Shot = args[++i];
                 }
                 return o;
             }
@@ -48,6 +51,7 @@ namespace VRPerformanceLogger
         [STAThread]
         static int Main(string[] args)
         {
+            Texts.SystemUi = CultureInfo.CurrentUICulture;   // before the invariant culture below hides Windows' language
             CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
             CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
@@ -62,6 +66,9 @@ namespace VRPerformanceLogger
             if (days != null) Log.Info(days);
             Log.ToConsole = opt.Console;
             if (opt.SelfTest) return SelfTest.Run(cfg, opt.HmdSample);
+            if (opt.Stop) return StopRunning();
+            cfg.LoadUser();
+            Texts.Load(cfg.Language);
             if (opt.ViewerOnly) return RunViewer(cfg, opt);
 
             bool created;
@@ -82,9 +89,10 @@ namespace VRPerformanceLogger
                         }
                         catch (Exception ex) { Log.Error("could not signal the running logger", ex); return 2; }
                     }
-                    if (!opt.NoTray)
-                        MessageBox.Show("VR Performance Logger is already running (icon in the notification area).", "VR Performance Logger",
-                                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    // Started again (Start menu, desktop shortcut): the running logger shows its window.
+                    if (!opt.NoTray && !opt.Background)
+                        try { using (var ev = EventWaitHandle.OpenExisting(TrayApp.ShowWindowEvent)) ev.Set(); return 0; }
+                        catch (Exception ex) { Log.Error("could not signal the running logger", ex); }
                     return 1;
                 }
                 try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
@@ -107,14 +115,34 @@ namespace VRPerformanceLogger
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     Application.ThreadException += (s, e) => Log.Error("UI thread exception", e.Exception);
-                    var tray = new TrayApp(core, cfg, opt.DurationSec);
-                    if (opt.OpenViewer) tray.OpenViewer(!opt.NoBrowser);
+                    // The window opens when a person starts the logger; not at logon (--background), not when another
+                    // program starts it (managed_by), not when only the viewer was asked for.
+                    bool window = opt.Shot != null || (!opt.Background && cfg.ManagedBy.Length == 0 && !opt.OpenViewer && opt.DurationSec <= 0);
+                    var tray = new TrayApp(core, cfg, opt.DurationSec, window) { ShotFile = opt.Shot };
+                    if (opt.OpenViewer) tray.OpenViewer(!opt.NoBrowser, null);
                     Application.Run(tray);
                     core.Stop(tray.ExitReason, tray.QuickExit);
                 }
                 GC.KeepAlive(mutex);
             }
             return 0;
+        }
+
+        /// <summary>
+        /// --stop: asks the running logger to close its session and quit (the installer and uninstaller use it), and
+        /// waits up to 30 s for it to exit. 0 = it stopped or was not running.
+        /// </summary>
+        static int StopRunning()
+        {
+            try
+            {
+                var others = Process.GetProcessesByName("VRPerformanceLogger").Where(p => p.Id != Process.GetCurrentProcess().Id).ToList();
+                try { using (var ev = EventWaitHandle.OpenExisting(@"Local\VRPerformanceLogger.Stop")) ev.Set(); }
+                catch (WaitHandleCannotBeOpenedException) { }
+                foreach (var p in others) if (!p.WaitForExit(30000)) return 1;
+                return 0;
+            }
+            catch (Exception ex) { Log.Error("stop failed", ex); return 2; }
         }
 
         /// <summary>
@@ -147,44 +175,84 @@ namespace VRPerformanceLogger
     internal sealed class TrayApp : ApplicationContext
     {
         readonly Core core;
+        readonly Config cfg;
         readonly NotifyIcon icon;
         readonly HotkeyWindow hotkey;
         readonly System.Windows.Forms.Timer timer;
         readonly Icon[] icons;
         readonly DateTime started = DateTime.Now;
         readonly int durationSec;
+        readonly ContextMenuStrip menu = new ContextMenuStrip();
+        MainWindow window;
         int shown = -1;
+        bool toldHidden;
         public string ExitReason = "logger closed by the user";
-        public bool QuickExit;
+        public bool QuickExit, Quitting;
+        /// <summary>--shot: saves a picture of the window a few seconds after start, then quits (README, checks).</summary>
+        public string ShotFile;
         public const string OpenViewerEvent = @"Local\VRPerformanceLogger.OpenViewer";
         public const string StartViewerEvent = @"Local\VRPerformanceLogger.StartViewer";
+        public const string ShowWindowEvent = @"Local\VRPerformanceLogger.ShowWindow";
         readonly ViewerServer viewer;
-        readonly EventWaitHandle openViewerSignal, startViewerSignal;
+        readonly EventWaitHandle openViewerSignal, startViewerSignal, showWindowSignal;
 
-        public TrayApp(Core core, Config cfg, int durationSec)
+        public TrayApp(Core core, Config cfg, int durationSec, bool showWindow)
         {
             this.core = core;
+            this.cfg = cfg;
             this.durationSec = durationSec;
             icons = new[] { MakeIcon(Color.FromArgb(150, 150, 150)), MakeIcon(Color.FromArgb(40, 190, 80)), MakeIcon(Color.FromArgb(240, 150, 30)) };
             viewer = new ViewerServer(core.DataDir, () => core.CurrentSessionDir);
             openViewerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenViewerEvent);
             startViewerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, StartViewerEvent);
-            var menu = new ContextMenuStrip();
-            var openItem = menu.Items.Add("Open session viewer", null, (s, e) => OpenViewer(true));
-            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-            menu.Items.Add("Mark an issue now (" + cfg.Hotkey + ")", null, (s, e) => { core.Mark("tray menu"); SystemSounds.Asterisk.Play(); });
-            menu.Items.Add("Open current session folder", null, (s, e) => OpenFolder(core.CurrentSessionDir ?? core.DataDir));
-            menu.Items.Add("Open data folder", null, (s, e) => OpenFolder(core.DataDir));
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Exit", null, (s, e) => ExitThread());
+            showWindowSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEvent);
             icon = new NotifyIcon { Icon = icons[0], Text = "VR Performance Logger", ContextMenuStrip = menu, Visible = true };
-            icon.DoubleClick += (s, e) => OpenViewer(true);
+            ApplyTexts();
+            icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
             hotkey = new HotkeyWindow(core, cfg.Hotkey);
             timer = new System.Windows.Forms.Timer { Interval = 2000 };
             timer.Tick += OnTick;
             timer.Start();
             SystemEvents.SessionEnding += OnSessionEnding;
-            icon.ShowBalloonTip(4000, "VR Performance Logger", "Running in the background. VR sessions are recorded while SteamVR runs.", ToolTipIcon.Info);
+            if (showWindow) ShowWindow();
+            else if (cfg.ManagedBy.Length == 0) icon.ShowBalloonTip(4000, "VR Performance Logger", Texts.T("app.tray.background"), ToolTipIcon.Info);
+        }
+
+        /// <summary>The tray menu in the current language (called again when the language changes).</summary>
+        public void ApplyTexts()
+        {
+            menu.Items.Clear();
+            var showItem = menu.Items.Add(Texts.T("app.tray.show"), null, (s, e) => ShowWindow());
+            showItem.Font = new Font(showItem.Font, FontStyle.Bold);
+            menu.Items.Add(Texts.T("app.open_viewer"), null, (s, e) => OpenViewer(true, null));
+            menu.Items.Add(Texts.T("app.mark", "hotkey", cfg.Hotkey), null, (s, e) => { core.Mark("tray menu"); SystemSounds.Asterisk.Play(); });
+            menu.Items.Add(Texts.T("app.open_folder"), null, (s, e) => OpenFolder(core.CurrentSessionDir ?? core.DataDir));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Texts.T("app.quit"), null, (s, e) => Quit());
+        }
+
+        public void ShowWindow()
+        {
+            try
+            {
+                if (window == null || window.IsDisposed) window = new MainWindow(core, cfg, this);
+                window.ShowFront();
+            }
+            catch (Exception ex) { Log.Error("window failed", ex); }
+        }
+
+        /// <summary>The window was closed (hidden): the first time, say that the logger keeps running.</summary>
+        public void HiddenOnce()
+        {
+            if (toldHidden) return;
+            toldHidden = true;
+            icon.ShowBalloonTip(4000, "VR Performance Logger", Texts.T("app.tray.still_running"), ToolTipIcon.Info);
+        }
+
+        public void Quit()
+        {
+            Quitting = true;
+            ExitThread();
         }
 
         void OnTick(object sender, EventArgs e)
@@ -192,35 +260,57 @@ namespace VRPerformanceLogger
             int st = core.CurrentSessionDir == null ? 0 : 1;
             if ((DateTime.Now - core.LastIncidentLocal).TotalMinutes < 10) st = 2;
             if (st != shown) { icon.Icon = icons[st]; shown = st; }
-            string text = "VR Performance Logger - " + core.Status;
+            var s = core.CurrentSession;
+            string text = "VR Performance Logger - " + (s == null ? Texts.T("app.state.waiting")
+                        : Texts.T("app.tray.recording", "min", (int)(DateTime.Now - s.Start).TotalMinutes));
             icon.Text = text.Length > 63 ? text.Substring(0, 63) : text;
-            if (openViewerSignal.WaitOne(0)) OpenViewer(true);
-            if (startViewerSignal.WaitOne(0)) OpenViewer(false);
-            if (core.StopRequested) { ExitReason = "stop requested"; ExitThread(); }
-            else if (durationSec > 0 && (DateTime.Now - started).TotalSeconds >= durationSec) { ExitReason = "test duration reached"; ExitThread(); }
+            if (openViewerSignal.WaitOne(0)) OpenViewer(true, null);
+            if (startViewerSignal.WaitOne(0)) OpenViewer(false, null);
+            if (showWindowSignal.WaitOne(0)) ShowWindow();
+            if (ShotFile != null && (DateTime.Now - started).TotalSeconds >= 5 && window != null)
+            {
+                try
+                {
+                    using (var bmp = new Bitmap(window.Width, window.Height))
+                    {
+                        window.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                        bmp.Save(ShotFile, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+                catch (Exception ex) { Log.Error("window picture failed", ex); }
+                ExitReason = "window picture taken";
+                Quit();
+            }
+            if (core.StopRequested) { ExitReason = "stop requested"; Quit(); }
+            else if (durationSec > 0 && (DateTime.Now - started).TotalSeconds >= durationSec) { ExitReason = "test duration reached"; Quit(); }
         }
 
         void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
             ExitReason = e.Reason == SessionEndReasons.SystemShutdown ? "Windows shutdown" : "Windows logoff";
             QuickExit = true;
-            ExitThread();
+            Quit();
         }
 
-        /// <summary>Starts the viewer server on demand (nothing runs until then) and optionally opens it in the browser.</summary>
-        public void OpenViewer(bool browser)
+        /// <summary>
+        /// Starts the viewer server on demand (nothing runs until then) and optionally opens it in the browser, on one
+        /// session (its id) or the newest, in the window's language.
+        /// </summary>
+        public void OpenViewer(bool browser, string session)
         {
             try
             {
                 if (!viewer.Available) { Log.Warn("viewer files not found next to the logger"); return; }
                 string url = viewer.Open();
                 File.WriteAllText(Path.Combine(core.DataDir, "viewer.url"), url);
-                if (browser) Process.Start(url);
+                if (!browser) return;
+                string sep = url.Contains("?") ? "&" : "?";
+                Process.Start(url + sep + "lang=" + Uri.EscapeDataString(Texts.Lang) + (session != null ? "&s=" + Uri.EscapeDataString(session) : ""));
             }
             catch (Exception ex) { Log.Error("open viewer failed", ex); }
         }
 
-        static void OpenFolder(string dir)
+        public static void OpenFolder(string dir)
         {
             try { Process.Start("explorer.exe", "\"" + dir + "\""); } catch (Exception ex) { Log.Error("open folder failed", ex); }
         }
@@ -245,8 +335,10 @@ namespace VRPerformanceLogger
 
         protected override void ExitThreadCore()
         {
+            Quitting = true;
             SystemEvents.SessionEnding -= OnSessionEnding;
             timer.Stop();
+            if (window != null && !window.IsDisposed) window.Close();
             hotkey.Dispose();
             viewer.Dispose();
             try { File.Delete(Path.Combine(core.DataDir, "viewer.url")); } catch { }
@@ -538,6 +630,24 @@ namespace VRPerformanceLogger
             File.Delete(ini);
             Check(o, "config.ini streamer, openvr, alvr_port", c1.Streamer == "alvr" && c1.OpenVr == "off" && c1.AlvrPort == 8099 && c2.Streamer == "auto",
                   c1.Streamer + "/" + c1.OpenVr + "/" + c1.AlvrPort + "/" + c2.Streamer);
+
+            // user.ini: the window's settings win over config.ini, and only those keys are read from it
+            string ud = Path.Combine(Path.GetTempPath(), "vrpl_selftest_user_" + Process.GetCurrentProcess().Id);
+            var u1 = new Config { DataDir = ud, Streamer = "pico", SampleSec = 7, Language = "ja" };
+            u1.SaveUser();
+            File.AppendAllText(u1.UserFile, "ping_hz = 9\n");
+            var u2 = new Config { DataDir = ud };
+            u2.LoadUser();
+            Directory.Delete(ud, true);
+            Check(o, "user.ini round trip, other keys ignored", u2.Streamer == "pico" && u2.SampleSec == 7 && u2.Language == "ja" && u2.PingHz == 4,
+                  u2.Streamer + "/" + u2.SampleSec + "/" + u2.Language + "/" + u2.PingHz);
+            var csvCells = SessionIndex.Split("a,\"b,c\",\"say \"\"hi\"\"\",,e");
+            Check(o, "sessions.csv line split", csvCells.Count == 5 && csvCells[1] == "b,c" && csvCells[2] == "say \"hi\"" && csvCells[3] == "" && csvCells[4] == "e",
+                  string.Join("|", csvCells));
+            Texts.Load("fr");
+            string fr = Texts.T("app.quit");
+            Texts.Load("en");
+            Check(o, "window texts load (fr), missing key falls back to the key", fr == "Quitter" && Texts.T("app.no_such_key") == "app.no_such_key", fr);
 
             // streamer choice
             var all = StreamerRegistry.All();

@@ -1,6 +1,7 @@
 # Installs or updates VR Performance Logger for the current user (no administrator rights needed).
 #   -NoStart    install only
-#   -Autostart  also start it at Windows logon (shortcut in the Startup folder)
+#   -Autostart  also start it at Windows logon, in the notification area (the same Run value as the installer and the
+#               window's "start with Windows" checkbox)
 param([switch]$NoStart, [switch]$Autostart)
 $ErrorActionPreference = "Stop"
 $built = Join-Path $PSScriptRoot "bin\VRPerformanceLogger.exe"
@@ -69,8 +70,10 @@ function New-Shortcut([string]$path) {
     $l.Save()
 }
 New-Shortcut (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\VR Performance Logger.lnk")
+$startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) "VR Performance Logger.lnk"
+if (Test-Path $startupLnk) { Remove-Item $startupLnk -Force; $Autostart = $true }   # older installs used a Startup shortcut
 if ($Autostart) {
-    New-Shortcut (Join-Path ([Environment]::GetFolderPath("Startup")) "VR Performance Logger.lnk")
+    Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "VRPerformanceLogger" -Value "`"$exe`" --background"
     Write-Host "autostart at logon enabled"
 }
 Write-Host "installed to $dest"
