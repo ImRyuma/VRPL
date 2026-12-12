@@ -672,6 +672,21 @@ namespace VRPerformanceLogger
             var dr = nl.Driver.Parse("{\"streaming\":1,\"presented_fps\":90.0,\"encoded_fps\":89.0,\"encode_ms_avg\":4.10,\"encode_ms_max\":7.20,\"frame_kb\":104.5,"
                 + "\"sent_kbps\":148000,\"target_kbps\":150000,\"waited\":3,\"skipped_busy\":0,\"skipped_network\":1,\"queue_ms\":0.0,\"rtt_ms\":3.40,"
                 + "\"render_px\":2208,\"encode_px\":1632,\"fps\":90,\"codec\":\"hevc\",\"foveated\":1}", out dstream);
+            // NewLink's OpenXR runtime: the driver's format plus the game; a session while a game runs on it
+            string rf = Path.Combine(Path.GetTempPath(), "vrpl_selftest_runtime_" + Process.GetCurrentProcess().Id + ".json");
+            File.WriteAllText(rf, "{\"source\":\"openxr\",\"game\":\"Phasmophobia\",\"streaming\":1,\"presented_fps\":89.0,\"encoded_fps\":89.0,"
+                + "\"encode_ms_avg\":3.00,\"encode_ms_max\":5.00,\"frame_kb\":60.0,\"sent_kbps\":95000,\"target_kbps\":100000,\"render_px\":2208,"
+                + "\"encode_px\":2208,\"fps\":90,\"codec\":\"hevc\"}");
+            var rt = new DriverLive(rf);
+            var rrow = new Dictionary<string, double>();
+            bool rfill = rt.Fill(rrow, DateTime.UtcNow);
+            Check(o, "NewLink runtime values and game", rfill && rt.Streaming && rt.Game == "Phasmophobia" && rrow["drv_fps"] == 89 && rrow["enc_cfg_w"] == 2208,
+                  rt.Game + " " + string.Join(",", rrow.Select(kv => kv.Key + "=" + kv.Value)));
+            File.WriteAllText(rf, "{\"source\":\"openxr\",\"game\":\"\",\"streaming\":0,\"fps\":90}");
+            File.SetLastWriteTimeUtc(rf, DateTime.UtcNow.AddSeconds(1));   // a new file, even within the same clock tick
+            rt.Refresh(DateTime.UtcNow);
+            Check(o, "NewLink runtime without a game holds no session", rt.Game == null && !rt.Streaming);
+            File.Delete(rf);
             Expect(o, "NewLink driver values", dr, "drv_fps", 90, "drv_enc_fps", 89, "enc_avg100_ms", 4.1, "enc_cfg_kbps", 75000, "enc_cfg_codec", 2, "drv_rtt_ms", 3.4, "enc_skip_net", 1);
             var steam = new SortedDictionary<string, string> { { "driver_newlink.eyeSize", "1632" }, { "driver_newlink.bitrateKbps", "75000" }, { "driver_newlink.codec", "hevc" } };
             var cells = new Dictionary<string, string>();

@@ -36,6 +36,7 @@ namespace VRPerformanceLogger
         };
 
         sealed class Pending { public DateTime DueUtc; public Action Run; }
+        bool sessionByRuntime;   // the session runs for a game on the streamer's own OpenXR runtime, not for SteamVR
 
         public readonly Config Cfg;
         public readonly string DataDir;
@@ -340,15 +341,21 @@ namespace VRPerformanceLogger
                 }
                 ChooseStreamer(snap, utc);
 
-                if (vr)
+                // VR without SteamVR: a game on the streamer's own OpenXR runtime (NewLink's Library) is recorded too.
+                bool xr = false;
+                try { xr = !vr && streamer != null && streamer.HoldsSession(utc); }
+                catch (Exception ex) { Log.ErrorOnce("streamer.holds", "streamer session check failed", ex); }
+                if (vr || xr)
                 {
                     vrGoneSinceUtc = DateTime.MinValue;
+                    sessionByRuntime = xr;
                     if (session == null) StartSession(now, firstTick, snap);
                 }
                 else if (session != null)
                 {
                     if (vrGoneSinceUtc == DateTime.MinValue) vrGoneSinceUtc = utc;
-                    else if ((utc - vrGoneSinceUtc).TotalSeconds >= Cfg.SessionEndGraceSec) EndSession(now, "SteamVR closed", false);
+                    else if ((utc - vrGoneSinceUtc).TotalSeconds >= Cfg.SessionEndGraceSec)
+                        EndSession(now, sessionByRuntime ? "OpenXR game closed" : "SteamVR closed", false);
                 }
                 firstTick = false;
 
@@ -488,7 +495,8 @@ namespace VRPerformanceLogger
                 prevFps = double.NaN;
                 pinger.Enabled = true;
                 if (adb != null) adb.Active = true;
-                Emit("logger", "session_start", "info", mid ? "recording started while SteamVR was already running" : "SteamVR started, recording",
+                Emit("logger", "session_start", "info", sessionByRuntime ? (mid ? "recording started while an OpenXR game was already running" : "OpenXR game started, recording")
+                     : mid ? "recording started while SteamVR was already running" : "SteamVR started, recording",
                      null, 60, null, "dir", s.Dir, "logger_version", Version);
                 Log.Info("session started: " + s.Dir);
             }

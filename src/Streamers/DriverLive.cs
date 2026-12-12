@@ -11,7 +11,8 @@ namespace VRPerformanceLogger
     /// encode time and frame size, frames that waited for or were left out by the encoder, bitrate aimed at and sent,
     /// network queue and round trip, and the encoder's settings. Stream values are only taken while the driver streams,
     /// so the freeze detector does not see a frame rate of 0 between sessions. Values older than a few seconds are
-    /// ignored.
+    /// ignored. NewLink's OpenXR runtime server (newlink_desktop --runtime, stream/desktop/runtime_stream.cpp) writes
+    /// the same format to runtime-live.json, with "game": the OpenXR game running on it, if any.
     /// </summary>
     internal sealed class DriverLive
     {
@@ -21,18 +22,19 @@ namespace VRPerformanceLogger
         Dictionary<string, double> last = new Dictionary<string, double>();
         public bool Active { get; private set; }
         public bool Streaming { get; private set; }
+        /// <summary>runtime-live.json: the OpenXR game on NewLink's runtime (its exe name); null when none.</summary>
+        public string Game { get; private set; }
 
         public DriverLive() : this(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\driver-live.json")) { }
         public DriverLive(string path) { file = path; }
 
-        /// <summary>Adds the fresh values to the row; returns true when the source just appeared.</summary>
-        public bool Fill(Dictionary<string, double> row, DateTime utcNow)
+        /// <summary>Reads the file again when it changed; false when it is missing, old or unreadable right now.</summary>
+        public bool Refresh(DateTime utcNow)
         {
-            bool was = Active;
             try
             {
                 var info = new FileInfo(file);
-                if (!info.Exists || (utcNow - info.LastWriteTimeUtc).TotalSeconds > 4) { Active = Streaming = false; return false; }
+                if (!info.Exists || (utcNow - info.LastWriteTimeUtc).TotalSeconds > 4) { Active = Streaming = false; Game = null; return false; }
                 if (info.LastWriteTimeUtc != lastStamp)
                 {
                     lastStamp = info.LastWriteTimeUtc;
@@ -45,6 +47,14 @@ namespace VRPerformanceLogger
             catch (UnauthorizedAccessException) { return false; }
             catch (ArgumentException) { return false; }           // not JSON
             catch (InvalidOperationException) { return false; }
+            return true;
+        }
+
+        /// <summary>Adds the fresh values to the row; returns true when the source just appeared.</summary>
+        public bool Fill(Dictionary<string, double> row, DateTime utcNow)
+        {
+            bool was = Active;
+            if (!Refresh(utcNow)) return false;
             Active = true;
             foreach (var kv in last) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
             return !was;
@@ -56,6 +66,8 @@ namespace VRPerformanceLogger
             var r = new Dictionary<string, double>();
             var o = json.DeserializeObject(text) as Dictionary<string, object>;
             streaming = o != null && Num(o, "streaming") == 1;
+            object game;
+            Game = o != null && o.TryGetValue("game", out game) && game is string && (string)game != "" ? (string)game : null;
             if (o == null) return r;
             // Encoder settings: what the stream is made with (also between sessions of a SteamVR run).
             Put(r, "enc_cfg_w", Num(o, "encode_px"));

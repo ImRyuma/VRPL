@@ -62,6 +62,12 @@ namespace VRPerformanceLogger
         /// <summary>Adds this second's values to the row (only columns not already set). Called while recording.</summary>
         public virtual void Fill(Dictionary<string, double> row, DateTime utc) { }
 
+        /// <summary>
+        /// True while the streamer runs VR without SteamVR (NewLink's OpenXR runtime): a session is recorded meanwhile, as
+        /// while vrserver.exe runs. Called once a second, recording or not.
+        /// </summary>
+        public virtual bool HoldsSession(DateTime utc) { return false; }
+
         /// <summary>Whether pictures go to the headset right now; null when the streamer does not tell (SteamVR's frame timing decides).</summary>
         public virtual bool? IsStreaming(Dictionary<string, double> row) { return null; }
 

@@ -124,7 +124,7 @@ example PICO's Streaming Service often keeps running in the background).
 
 | Streamer | Where its values come from | Status |
 |---|---|---|
-| **NewLink** (`newlink`) | `%LOCALAPPDATA%\NewLink\driver-live.json`, replaced once a second by NewLink's SteamVR driver; `live\newlink-headset.json` in the default data folder, written by the NewLink PC app with the NewLink headset app's values; `driver_newlink.*` in SteamVR's settings; `sample_sec` from the default data folder's `settings.ini` | complete |
+| **NewLink** (`newlink`) | `%LOCALAPPDATA%\NewLink\driver-live.json`, replaced once a second by NewLink's SteamVR driver, and `runtime-live.json` (same format plus `game`) by its OpenXR runtime server, for games started from NewLink's Library without SteamVR: a session is recorded while such a game runs; `live\newlink-headset.json` in the default data folder, written by the NewLink PC app with the NewLink headset app's values; `driver_newlink.*` in SteamVR's settings; `sample_sec` from the default data folder's `settings.ini` | complete |
 | **PICO Connect** (`pico`) | PICO Connect's own log files only: `C:\Program Files\Streaming Service\ps_server.log`, `%APPDATA%\PICO Connect\openvr_driver\driver_pico.log`, `logs\pico_connect*.log`, `logs\pico_connect_sdk.log`, `openvr_app\PICOConnect.log`; `settings.json`, `version.txt`; over adb, PICO's headset app `TryToSendStatics` lines. Formats of PICO Connect 10.6.6 / Streaming Service 2.2.4.4 | complete (nothing of PICO is shipped or loaded) |
 | **ALVR** (`alvr`) | The dashboard's local WebSocket `ws://127.0.0.1:8082/api/events` (port: `alvr_port`), read only, with the `X-ALVR` header ALVR requires: `GraphStatistics` (per frame) and `StatisticsSummary` (each second) events, and its warning and error log events | statistics complete; TODO: ALVR's `session.json` settings for `sessions.csv`, headset IP over UDP |
 | **Virtual Desktop** (`vd`) | Detection, `VirtualDesktop.Streamer.exe` CPU / memory / encoder use, its crashes, headset IP from its TCP connection. Its statistics are only shown in the headset's overlay: no documented log or local API was found | partial; TODO: stream statistics if VD ever exposes them, crash dump folder; VDXR (its OpenXR runtime) bypasses SteamVR, so such sessions are not recorded |
@@ -267,7 +267,7 @@ VRPL started inside NewLink and is the logger NewLink ships. NewLink does not ke
 SHA-256 in NewLink's `tools/vrpl.json`, puts it next to `NewLink.exe` (`logger\`) and sets `streamer = newlink`,
 `managed_by = NewLink` and `adb_wifi = false` in its `config.ini`.
 
-- NewLink writes `driver-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`); the NewLink source
+- NewLink writes `driver-live.json`, `runtime-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`); the NewLink source
   (`src/Streamers/NewLink*.cs`) reads them. A change to one of these formats is made in both repositories together,
   and the NewLink source keeps reading the previous format until every NewLink release in use writes the new one.
 - NewLink starts the logger without arguments, stops it through `Local\VRPerformanceLogger.Stop`, and opens the viewer

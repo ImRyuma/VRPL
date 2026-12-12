@@ -9,12 +9,16 @@ namespace VRPerformanceLogger
     /// (DriverLive), the NewLink PC app leaves the NewLink headset app's values in the default data folder's
     /// live\newlink-headset.json (NewLinkLive), and NewLink sets sample_sec in the default data folder's settings.ini.
     /// The driver logs to SteamVR's vrserver.txt with the "newlink:" prefix (Parsers.SteamVr counts its errors).
+    /// NewLink's Library starts OpenXR games on its own OpenXR runtime, without SteamVR: its server writes
+    /// %LOCALAPPDATA%\NewLink\runtime-live.json in the driver's format, and a session is recorded while a game runs on it.
     /// </summary>
     internal sealed class NewLinkStreamer : StreamerSource
     {
         // NewLink writes to the default data folder even when config.ini moves the sessions elsewhere.
         readonly NewLinkLive live = new NewLinkLive(Legacy.DefaultDataDir);
         readonly DriverLive driver = new DriverLive();
+        readonly DriverLive runtime = new DriverLive(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\runtime-live.json"));
+        string lastGame;
         DateTime lastOverrideCheckUtc = DateTime.MinValue, overridesStamp = DateTime.MinValue;
 
         public override string Id { get { return "newlink"; } }
@@ -27,6 +31,7 @@ namespace VRPerformanceLogger
         public override bool Detect(List<ProcInfo> snap)
         {
             return Fresh(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\driver-live.json"))
+                || Fresh(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\runtime-live.json"))
                 || Fresh(Path.Combine(Legacy.DefaultDataDir, "live", "newlink-headset.json"));
         }
 
@@ -52,19 +57,31 @@ namespace VRPerformanceLogger
             if (ReadOverrides(Path.Combine(Legacy.DefaultDataDir, "settings.ini"), ref overridesStamp, out sec)) C.SetSampleSec(sec, "NewLink");
         }
 
+        /// <summary>An OpenXR game runs on NewLink's runtime (no SteamVR needed to record).</summary>
+        public override bool HoldsSession(DateTime utc) { return runtime.Refresh(utc) && runtime.Game != null; }
+
         public override void Fill(Dictionary<string, double> row, DateTime utc)
         {
             if (live.Fill(row, utc))
                 C.Emit("newlink", "headset_values", "info", "headset values from the NewLink headset app: " + (live.Model ?? "headset"), null, 10, null, "model", live.Model);
+            // The one that streams first: both files may be fresh (SteamVR open while the Library streams).
+            bool runtimeFirst = runtime.Refresh(utc) && runtime.Streaming;
+            if (runtimeFirst && runtime.Fill(row, utc))
+                C.Emit("newlink", "runtime_values", "info", "stream values from NewLink's OpenXR runtime", null, 10, null);
             if (driver.Fill(row, utc))
                 C.Emit("newlink", "driver_values", "info", "stream values from NewLink's SteamVR driver", null, 10, null);
+            if (!runtimeFirst && runtime.Fill(row, utc))
+                C.Emit("newlink", "runtime_values", "info", "stream values from NewLink's OpenXR runtime", null, 10, null);
+            if (runtime.Game != null && runtime.Game != lastGame)
+                C.Emit("newlink", "openxr_game", "info", "OpenXR game on NewLink's runtime: " + runtime.Game, null, 10, null, "game", runtime.Game);
+            lastGame = runtime.Game;
         }
 
         /// <summary>Pictures shown on the headset (NewLink headset app), or sent by NewLink's driver.</summary>
         public override bool? IsStreaming(Dictionary<string, double> row)
         {
             double shown;
-            return (live.Active && row.TryGetValue("hmd_fps", out shown) && shown > 0) || driver.Streaming;
+            return (live.Active && row.TryGetValue("hmd_fps", out shown) && shown > 0) || driver.Streaming || runtime.Streaming;
         }
 
         public override string StaticFields(SortedDictionary<string, string> steam)
@@ -128,5 +145,6 @@ namespace VRPerformanceLogger
 
         public NewLinkLive Live { get { return live; } }
         public DriverLive Driver { get { return driver; } }
+        public DriverLive Runtime { get { return runtime; } }
     }
 }
