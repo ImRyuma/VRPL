@@ -617,7 +617,7 @@ namespace VRPerformanceLogger
         }
     }
 
-    /// <summary>Reads sessions.csv (written by Session.AppendIndex), newest session first.</summary>
+    /// <summary>Reads sessions.csv (written by Session.AppendIndex), newest session first (by id: an interrupted session's row comes later).</summary>
     internal static class SessionIndex
     {
         public static List<Dictionary<string, string>> Read(string file)
@@ -638,6 +638,7 @@ namespace VRPerformanceLogger
                     for (int j = 0; j < head.Count && j < cells.Count; j++) d[head[j]] = cells[j];
                     list.Add(d);
                 }
+                list = list.OrderByDescending(d => d.ContainsKey("id") ? d["id"] : "", StringComparer.Ordinal).ToList();
             }
             catch (Exception ex) { Log.ErrorOnce("sessions.csv read", "sessions.csv unreadable", ex); }
             return list;

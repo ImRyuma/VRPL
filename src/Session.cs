@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace VRPerformanceLogger
 {
@@ -298,9 +299,6 @@ namespace VRPerformanceLogger
 
         void AppendIndex(string dataDir, DateTime end, string reason)
         {
-            string path = Path.Combine(dataDir, "sessions.csv"), pendingPath = Path.Combine(dataDir, "sessions.pending.csv");
-            bool header = !File.Exists(path);
-            UpgradeIndexHeader(path);
             Func<string, string> steam = k => { string sv; return SteamAtStart != null && SteamAtStart.TryGetValue(k, out sv) ? sv : ""; };
             // Settings columns as the streamer reports them; the ones it has no equivalent for stay empty.
             Func<string, string> st = k => { string sv; return StreamerCells != null && StreamerCells.TryGetValue(k, out sv) ? sv : ""; };
@@ -323,10 +321,18 @@ namespace VRPerformanceLogger
                 StreamerId, Mean("vr_fps"), Mean("vr_app_fps"), Mean("vr_app_gpu_ms"),
                 Fmt.Num(sums.TryGetValue("vr_reproj", out v) ? v : double.NaN), Fmt.Num(sums.TryGetValue("vr_dropped", out v) ? v : double.NaN)
             };
+            WriteIndexRow(dataDir, string.Join(",", cells.Select(Csv)));
+        }
+
+        static void WriteIndexRow(string dataDir, string row)
+        {
+            string path = Path.Combine(dataDir, "sessions.csv"), pendingPath = Path.Combine(dataDir, "sessions.pending.csv");
+            bool header = !File.Exists(path);
+            UpgradeIndexHeader(path);
             var lines = new List<string>();
             // Rows that could not be written before (sessions.csv open in a program that locks it, such as Excel).
             try { if (File.Exists(pendingPath)) lines.AddRange(File.ReadAllLines(pendingPath, Encoding.UTF8)); } catch (IOException) { }
-            lines.Add(string.Join(",", cells.Select(Csv)));
+            lines.Add(row);
             try
             {
                 using (var w = Open(path))
@@ -340,6 +346,89 @@ namespace VRPerformanceLogger
             {
                 Log.Warn("sessions.csv is locked (" + ex.Message + "): its row waits in sessions.pending.csv");
                 File.AppendAllText(pendingPath, lines[lines.Count - 1] + "\r\n", new UTF8Encoding(false));
+            }
+        }
+
+        /// <summary>
+        /// A session cut by a crash, a power loss or a killed logger still says "recording" and has no sessions.csv row: its
+        /// summary gets an end (the last write of its metrics or events) and sessions.csv a row with what its files tell
+        /// (length, streamer, frame rates, freezes, incidents, crashes). False when it was not such a session.
+        /// </summary>
+        public static bool CloseInterrupted(string dataDir, string dir)
+        {
+            const string Recording = "\"status\": \"recording\",";
+            string sj = Path.Combine(dir, "session.json"), text;
+            try { text = File.Exists(sj) ? File.ReadAllText(sj, Encoding.UTF8) : ""; } catch (IOException) { return false; }
+            int at = text.IndexOf(Recording, StringComparison.Ordinal);
+            var id = Regex.Match(text, "\"id\": \"(\\d{8}_\\d{6})\"");
+            var st = Regex.Match(text, "\"start\": \"([^\"]+)\"");
+            DateTime start;
+            if (at < 0 || !id.Success || !st.Success
+                || !DateTime.TryParseExact(st.Groups[1].Value, "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out start)) return false;
+            string metricsFile = Path.Combine(dir, "metrics.csv"), eventsFile = Path.Combine(dir, "events.jsonl");
+            // The end: the last time written in its rows and events (a file's date can stay at its creation when the
+            // logger is killed or the PC loses power), else the files' dates.
+            DateTime end = start, t;
+            var rows = ReadShared(metricsFile).ToList();
+            var events = ReadShared(eventsFile).ToList();
+            if (rows.Count > 1 && rows[rows.Count - 1].Length >= 19
+                && DateTime.TryParseExact(rows[rows.Count - 1].Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t) && t > end) end = t;
+            var lastEvent = events.Count > 0 ? Regex.Match(events[events.Count - 1], "^\\{\"t\":\"([^\"]+)\"") : Match.Empty;
+            if (lastEvent.Success && DateTime.TryParseExact(lastEvent.Groups[1].Value, "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out t) && t > end) end = t;
+            if (end == start)
+                foreach (string f in new[] { metricsFile, eventsFile })
+                    if (File.Exists(f) && File.GetLastWriteTime(f) > end) end = File.GetLastWriteTime(f);
+            const string reason = "interrupted (the logger stopped without closing the session)";
+            text = text.Substring(0, at) + "\"status\": \"interrupted\",\n  \"end\": " + Json.Esc(Fmt.Ts(end)) + ",\n  \"end_reason\": " + Json.Esc(reason)
+                   + ",\n  \"duration_s\": " + Json.Value(Math.Round((end - start).TotalSeconds)) + "," + text.Substring(at + Recording.Length);
+            try { File.WriteAllText(sj, text, new UTF8Encoding(false)); } catch (IOException) { return false; }   // no row twice: summary first
+
+            int freezes = 0, crashes = 0;
+            foreach (string l in events)
+            {
+                if (l.Contains("\"kind\":\"freeze_suspect\"")) freezes++;
+                else if (l.Contains("\"src\":\"process\",\"kind\":\"exit\",\"lvl\":\"error\"")) crashes++;
+            }
+            string incidents = Path.Combine(dir, "incidents");
+            var streamer = Regex.Match(text, "\"streamer\":\\{\"id\":\"([a-z]+)\"");
+            var cells = new Dictionary<string, string>
+            {
+                { "id", id.Groups[1].Value }, { "start", Fmt.Ts(start) }, { "duration_min", Fmt.Num((end - start).TotalMinutes) }, { "end_reason", reason },
+                { "streamer", streamer.Success ? streamer.Groups[1].Value : "" }, { "freeze_suspects", freezes.ToString() },
+                { "incidents", (Directory.Exists(incidents) ? Directory.GetDirectories(incidents).Length : 0).ToString() },
+                { "process_crashes", crashes.ToString() }
+            };
+            // Frame rates: the mean of the rows written.
+            if (rows.Count > 1)
+            {
+                var head = rows[0].Split(',');
+                foreach (var col in new[] { new[] { "drv_fps", "fps_mean" }, new[] { "vr_fps", "vr_fps_mean" } })
+                {
+                    int i = Array.IndexOf(head, col[0]);
+                    double v, sum = 0;
+                    int n = 0;
+                    if (i < 0) continue;
+                    foreach (string r in rows.Skip(1))
+                    {
+                        var c = r.Split(',');
+                        if (i < c.Length && double.TryParse(c[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { sum += v; n++; }
+                    }
+                    if (n > 0) cells[col[1]] = Fmt.Num(sum / n);
+                }
+            }
+            WriteIndexRow(dataDir, string.Join(",", IndexHeader.Select(h => { string c; return Csv(cells.TryGetValue(h, out c) ? c : ""); })));
+            Log.Info("interrupted session closed: " + dir);
+            return true;
+        }
+
+        static IEnumerable<string> ReadShared(string file)
+        {
+            if (!File.Exists(file)) yield break;
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(fs, Encoding.UTF8))
+            {
+                string l;
+                while ((l = r.ReadLine()) != null) yield return l;
             }
         }
 
@@ -493,9 +582,13 @@ namespace VRPerformanceLogger
                 try { Directory.Delete(d, true); total -= sizes[d]; SessionStore.RemoveEmptyDay(d); Log.Info("retention: deleted " + d); }
                 catch (Exception ex) { Log.ErrorOnce("ret:" + d, "retention delete failed", ex); }
             }
-            // A session that was cut by a crash or a shutdown keeps uncompressed raw logs: compress them now.
+            // A session that was cut by a crash or a shutdown: its summary and sessions.csv row, and its raw logs compressed.
             foreach (var p in SessionStore.All(dataDir))
-                if (!string.Equals(p.Value, currentDir, StringComparison.OrdinalIgnoreCase)) Session.CompressRaw(p.Value);
+                if (!string.Equals(p.Value, currentDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { Session.CloseInterrupted(dataDir, p.Value); } catch (Exception ex) { Log.ErrorOnce("interrupted:" + p.Value, "closing an interrupted session failed", ex); }
+                    Session.CompressRaw(p.Value);
+                }
             string bg = Path.Combine(dataDir, "background");
             if (Directory.Exists(bg))
                 foreach (string f in Directory.GetFiles(bg, "events_*.jsonl"))

@@ -237,6 +237,10 @@ logger.log                        the logger's own log
 Sessions recorded by older versions (`sessions\<yyyyMMdd_HHmmss>\`) move into their day folder when the logger or the viewer
 starts. One still held open by an older logger stays where it is, is read there, and moves at the next start.
 
+A session cut by a crash, a power loss or a killed logger is closed at the next start of the logger (and every hour):
+its `session.json` says `"status": "interrupted"`, with the end taken from its last metrics row or event, and
+`sessions.csv` gets a row with what its files tell (length, streamer, frame rates, freezes, incidents, crashes).
+
 An incident folder is written a few seconds after: a crash exit code of a VR or streamer process, a new crash dump, a
 display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze, or a user mark.
 

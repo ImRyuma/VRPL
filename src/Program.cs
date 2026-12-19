@@ -685,8 +685,10 @@ namespace VRPerformanceLogger
             // streamer choice
             var all = StreamerRegistry.All();
             foreach (var x in all) x.Bind(core);
-            Check(o, "auto picks Steam Link from the headset's driver name", StreamerRegistry.Choose("auto", all, new List<ProcInfo>(), "vrlink").Id == "steamlink");
-            Check(o, "auto picks ALVR from the headset's driver name", StreamerRegistry.Choose("auto", all, new List<ProcInfo>(), "ALVR").Id == "alvr");
+            // NewLink streaming on this PC right now wins over any driver name: these checks leave it out.
+            var noLive = all.Where(s => s.Id != "newlink").ToArray();
+            Check(o, "auto picks Steam Link from the headset's driver name", StreamerRegistry.Choose("auto", noLive, new List<ProcInfo>(), "vrlink").Id == "steamlink");
+            Check(o, "auto picks ALVR from the headset's driver name", StreamerRegistry.Choose("auto", noLive, new List<ProcInfo>(), "ALVR").Id == "alvr");
             Check(o, "auto picks NewLink from the headset's driver name", StreamerRegistry.Choose("auto", all, new List<ProcInfo>(), "newlink").Id == "newlink");
             Check(o, "a fixed streamer wins over detection", StreamerRegistry.Choose("vd", all, new List<ProcInfo>(), "newlink").Id == "vd");
             Check(o, "auto with a Virtual Desktop process picks it",
@@ -849,6 +851,25 @@ namespace VRPerformanceLogger
             Expect(o, "3 s metrics row", agRow ?? new Dictionary<string, double>(), "drv_fps", 79.667, "drv_fps_min", 60, "ping_max", 30, "pose_rec", 3, "span_s", 3, "throttle", 7,
                    "vr_reproj", 6, "vr_app_gpu_ms_max", 2);
             Check(o, "exit code 0xC0000409 is a crash", ExitCodes.IsCrash(0xC0000409));
+
+            // A session cut by a crash: closed once, with a sessions.csv row from its files
+            string cutData = Path.Combine(Path.GetTempPath(), "vrpl_selftest_cut_" + Process.GetCurrentProcess().Id), cut = Path.Combine(cutData, "s");
+            Directory.CreateDirectory(Path.Combine(cut, "incidents", "20261219_170000_freeze_suspect"));
+            File.WriteAllText(Path.Combine(cut, "session.json"), "{\n  \"id\": \"20261219_165500\",\n  \"start\": \"2026-12-19 16:55:00.000\",\n  \"status\": \"recording\",\n"
+                + "  \"static\": {\"streamer\":{\"id\":\"newlink\",\"name\":\"NewLink\"}}\n}\n");
+            File.WriteAllText(Path.Combine(cut, "metrics.csv"), "time,ms,drv_fps,vr_fps\n2026-12-19 16:55:05,1,90,89\n2026-12-19 17:05:00,2,60,59\n");
+            File.WriteAllText(Path.Combine(cut, "events.jsonl"), "{\"t\":\"x\",\"src\":\"detector\",\"kind\":\"freeze_suspect\",\"lvl\":\"warning\"}\n"
+                + "{\"t\":\"x\",\"src\":\"process\",\"kind\":\"exit\",\"lvl\":\"error\"}\n");
+            File.SetLastWriteTime(Path.Combine(cut, "metrics.csv"), new DateTime(2026, 12, 19, 16, 55, 0));   // a killed logger's files keep their creation date
+            bool closed = Session.CloseInterrupted(cutData, cut), again = Session.CloseInterrupted(cutData, cut);
+            var cutRow = SessionIndex.Read(Path.Combine(cutData, "sessions.csv")).FirstOrDefault() ?? new Dictionary<string, string>();
+            Func<string, string> cv = k => cutRow.ContainsKey(k) ? cutRow[k] : "";
+            Check(o, "a session cut by a crash is closed once, with its length, streamer, frame rate, freezes, incidents and crashes",
+                  closed && !again && File.ReadAllText(Path.Combine(cut, "session.json")).Contains("\"status\": \"interrupted\"")
+                  && cv("id") == "20261219_165500" && cv("duration_min") == "10" && cv("streamer") == "newlink" && cv("fps_mean") == "75" && cv("vr_fps_mean") == "74"
+                  && cv("freeze_suspects") == "1" && cv("incidents") == "1" && cv("process_crashes") == "1",
+                  string.Join(", ", cutRow.Where(kv => kv.Value.Length > 0).Select(kv => kv.Key + "=" + kv.Value)));
+            try { Directory.Delete(cutData, true); } catch { }
         }
     }
 }

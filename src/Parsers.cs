@@ -173,9 +173,9 @@ namespace VRPerformanceLogger
                 // A stand-in is built within a second of the join or change that shows it; the real avatar a few seconds after
                 // its unpacking, in order. Colliders are only logged for real avatars. (Checked on real logs: about 9 in 10.)
                 var t = LogTime(ts);
-                standIns.RemoveAll(s => (t - s).TotalSeconds > 1);
+                standIns.RemoveAll(s => (t - s).TotalSeconds > 1 || s > t);   // older lines, or a newer log seen before (clock change)
                 if (colliders < 0 && standIns.Count > 0) { standIns.RemoveAt(0); return true; }
-                var load = avatarLoads.FirstOrDefault(l => !l.Built && (t - l.Time).TotalSeconds <= 30);
+                var load = avatarLoads.FirstOrDefault(l => !l.Built && l.Time <= t && (t - l.Time).TotalSeconds <= 30);
                 if (load != null)
                 {
                     load.Built = true;
