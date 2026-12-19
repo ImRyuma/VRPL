@@ -45,13 +45,16 @@ namespace VRPerformanceLogger
             // mispresented, reprojected and motion-smoothed frames, application GPU time (mean, worst frame), compositor
             // GPU and CPU time, application frame interval, display refresh rate
             "vr_fps", "vr_app_fps", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion", "vr_app_gpu_ms", "vr_app_gpu_ms_max",
-            "vr_cmp_gpu_ms", "vr_cmp_cpu_ms", "vr_frame_ms", "vr_hz"
+            "vr_cmp_gpu_ms", "vr_cmp_cpu_ms", "vr_frame_ms", "vr_hz",
+            // VRChat log: avatars loaded (each one can make a frame hitch) and avatar MB downloaded
+            "vrc_avatar_loads", "vrc_avatar_dl_mb"
         };
 
         /// <summary>Counters default to 0 instead of empty.</summary>
         public static readonly HashSet<string> Counters = new HashSet<string>
         {
-            "dash_open", "pose_rec", "sync_fail", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "vrs_spam"
+            "dash_open", "pose_rec", "sync_fail", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "vrs_spam",
+            "vrc_avatar_loads", "vrc_avatar_dl_mb"
         };
 
         /// <summary>How a column is combined when a row covers several seconds (everything else is averaged).</summary>
@@ -59,7 +62,7 @@ namespace VRPerformanceLogger
         {
             "dash_open", "pose_rec", "sync_fail", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "vrs_spam",
             "ping_loss", "net_err", "tcp_retrans", "udp_rx_err", "hmd_stale", "hmd_tear", "enc_wait", "enc_skip_busy", "enc_skip_net",
-            "hmd_replaced", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion"
+            "hmd_replaced", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion", "vrc_avatar_loads", "vrc_avatar_dl_mb"
         };
         public static readonly HashSet<string> MaxOver = new HashSet<string>
         {

@@ -19,7 +19,7 @@ namespace VRPerformanceLogger
     /// </summary>
     internal sealed class Core
     {
-        public const string Version = "2.1.1";
+        public const string Version = "2.2.0";
 
         static readonly HashSet<string> KeyProcs = new HashSet<string>
         {
@@ -73,7 +73,9 @@ namespace VRPerformanceLogger
         readonly Queue<string> metricRing = new Queue<string>();
         readonly List<Pending> pending = new List<Pending>();
         readonly Dictionary<string, DateTime> lastIncident = new Dictionary<string, DateTime>();
-        readonly Queue<double> txWindow = new Queue<double>();
+        /// <summary>The last 10 seconds of the values the freeze detector compares against (UsualThenAdd).</summary>
+        readonly Dictionary<string, Queue<double>> usual = new Dictionary<string, Queue<double>>();
+        DateTime lastGpuFreezeUtc = DateTime.MinValue;
         readonly object tickLock = new object();
 
         Session session;
@@ -491,7 +493,7 @@ namespace VRPerformanceLogger
                 try { if (streamer != null) streamer.OnSessionStart(mid); }
                 catch (Exception ex) { Log.ErrorOnce("streamer.start", "streamer session start failed", ex); }
                 net.Reset();
-                txWindow.Clear();
+                usual.Clear();
                 prevFps = double.NaN;
                 pinger.Enabled = true;
                 if (adb != null) adb.Active = true;
@@ -715,6 +717,16 @@ namespace VRPerformanceLogger
 
         // ------------------------------------------------------------------ detectors and incidents
 
+        /// <summary>Median of the last 10 seconds of k (NaN until 6 are known), then adds this second's value.</summary>
+        double UsualThenAdd(string k, double v)
+        {
+            Queue<double> q;
+            if (!usual.TryGetValue(k, out q)) usual[k] = q = new Queue<double>();
+            double med = q.Count >= 6 ? Stats.Median(q) : double.NaN;
+            if (!double.IsNaN(v)) { q.Enqueue(v); while (q.Count > 10) q.Dequeue(); }
+            return med;
+        }
+
         void Detect(Dictionary<string, double> row)
         {
             // The streamer's frame rate, else the one SteamVR's compositor shows (any streamer).
@@ -722,26 +734,24 @@ namespace VRPerformanceLogger
             if (double.IsNaN(fps)) fps = Get(row, "vr_fps");
             double streaming = Get(row, "streaming"), tx = Get(row, "net_tx_mbps");
             double loss = Get(row, "ping_loss"), pmax = Get(row, "ping_max"), gap = Get(row, "pose_gap_ms");
-            double medPrev = Stats.Median(txWindow);
-            int windowCount = txWindow.Count;
-            if (!double.IsNaN(tx)) { txWindow.Enqueue(tx); while (txWindow.Count > 10) txWindow.Dequeue(); }
+            double appGpu = Get(row, "vr_app_gpu_ms"), appGpuMax = Get(row, "vr_app_gpu_ms_max"), gpuUtil = Get(row, "gpu_util"), enc = Get(row, "enc_avg100_ms");
+            double txUsual = UsualThenAdd("tx", tx), appGpuUsual = UsualThenAdd("app_gpu", appGpu);
+            double gpuUsual = UsualThenAdd("gpu", gpuUtil), encUsual = UsualThenAdd("enc", enc);
             if (streaming == 1)
             {
-                var why = new List<string>();
-                if (windowCount >= 6 && medPrev > 20 && !double.IsNaN(tx) && tx < 0.2 * medPrev)
-                    why.Add("network throughput fell from " + Fmt.Num(medPrev) + " to " + Fmt.Num(tx) + " Mb/s");
-                if (loss >= 3) why.Add("headset missed " + Fmt.Num(loss) + " pings in one second");
-                if (gap >= 250) why.Add("headset pose updates stalled for " + Fmt.Num(gap) + " ms");
-                if (!double.IsNaN(prevFps) && prevFps >= 30 && !double.IsNaN(fps) && fps < 5)
-                    why.Add("SteamVR frame rate fell from " + Fmt.Num(prevFps) + " to " + Fmt.Num(fps));
-                if (why.Count > 0)
+                bool gpuRecent = (DateTime.UtcNow - lastGpuFreezeUtc).TotalSeconds <= 5;
+                var fc = FreezeCause(fps, prevFps, tx, txUsual, loss, gap, appGpu, appGpuUsual, appGpuMax, gpuUtil, gpuUsual, enc, encUsual, gpuRecent);
+                if (fc != null)
                 {
-                    string w = string.Join("; ", why);
-                    Emit("detector", "freeze_suspect", "warning", w, null, 12, null, "net_tx_mbps", tx, "tx_median_10s", medPrev,
-                         "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps);
+                    var f = fc.Value;
+                    if (f.Key == "gpu") lastGpuFreezeUtc = DateTime.UtcNow;
+                    Emit("detector", "freeze_suspect", "warning", f.Value, null, 12, null, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual,
+                         "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
+                         "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual);
                     if (session != null) session.FreezeSuspects++;
-                    QueueIncident("freeze_suspect", Json.Obj("why", w, "net_tx_mbps", tx, "tx_median_10s", medPrev, "ping_loss", loss,
-                                                             "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps), 5);
+                    QueueIncident("freeze_suspect", Json.Obj("why", f.Value, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss,
+                                                             "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "gpu_util", gpuUtil,
+                                                             "enc_ms", enc), 5);
                 }
                 if (pmax >= 60)
                 {
@@ -760,6 +770,52 @@ namespace VRPerformanceLogger
             if (!double.IsNaN(vramTotal) && vram > 0.95 * vramTotal)
                 Emit("detector", "vram_full", "warning", "VRAM " + Fmt.Num(vram) + " of " + Fmt.Num(Math.Round(vramTotal)) + " MB", null, 2, null);
             if (!double.IsNaN(fps)) prevFps = fps;
+        }
+
+        /// <summary>
+        /// A freeze suspect from one second of values and their usual level (median of the 10 seconds before), or null.
+        /// Key: the most likely cause (gpu, encoder, headset, network, unknown). Value: the message, cause first, then what
+        /// followed from it. A GPU overload (the game's GPU time per frame or the GPU load jumps) starves the encoder, and the
+        /// stream throughput then falls: it is reported as a GPU freeze, not as a network one.
+        /// </summary>
+        internal static KeyValuePair<string, string>? FreezeCause(double fps, double prevFps, double tx, double txUsual, double loss, double gap,
+            double appGpu, double appGpuUsual, double appGpuMax, double gpuUtil, double gpuUsual, double enc, double encUsual, bool gpuRecent)
+        {
+            string gpuWhy = null, encWhy = null, headsetWhy = null;
+            var effects = new List<string>();
+            if (!double.IsNaN(appGpuUsual) && appGpu >= 50 && appGpu >= 3 * appGpuUsual)
+                gpuWhy = "the game's GPU time per frame rose from " + Fmt.Num(Math.Round(appGpuUsual)) + " to " + Fmt.Num(Math.Round(appGpu)) + " ms";
+            else if (appGpuMax >= 250 && (double.IsNaN(appGpuUsual) || appGpuMax >= 10 * appGpuUsual))
+                gpuWhy = "one frame took " + Fmt.Num(Math.Round(appGpuMax)) + " ms on the GPU"
+                       + (double.IsNaN(appGpuUsual) ? "" : " (usually " + Fmt.Num(Math.Round(appGpuUsual)) + " ms)");
+            else if (!double.IsNaN(gpuUsual) && gpuUtil >= 98 && gpuUsual <= 75)
+                gpuWhy = "GPU load jumped from " + Fmt.Num(Math.Round(gpuUsual)) + " to " + Fmt.Num(Math.Round(gpuUtil)) + " %";
+            if (gpuWhy != null && gpuUtil >= 98 && !gpuWhy.StartsWith("GPU load")) gpuWhy += ", GPU at " + Fmt.Num(Math.Round(gpuUtil)) + " %";
+            if (!double.IsNaN(encUsual) && enc >= 40 && enc >= 3 * encUsual)
+                encWhy = "encoding slowed from " + Fmt.Num(Math.Round(encUsual)) + " to " + Fmt.Num(Math.Round(enc)) + " ms per frame";
+            if (loss >= 3) headsetWhy = "headset missed " + Fmt.Num(loss) + " pings in one second";
+            if (gap >= 250) headsetWhy = (headsetWhy != null ? headsetWhy + ", " : "") + "headset pose updates stalled for " + Fmt.Num(gap) + " ms";
+            // A throughput or frame rate drop alone must be deep to count as a freeze; once a cause is found, halving is enough
+            // to list it as a consequence.
+            bool txKnown = !double.IsNaN(txUsual) && txUsual > 20 && !double.IsNaN(tx);
+            string txWhy = txKnown && tx < 0.5 * txUsual
+                ? "stream throughput fell from " + Fmt.Num(Math.Round(txUsual)) + " to " + Fmt.Num(Math.Round(tx, 1)) + " Mb/s" : null;
+            bool fpsKnown = !double.IsNaN(prevFps) && prevFps >= 20 && !double.IsNaN(fps);
+            string fpsWhy = fpsKnown && fps < 0.5 * prevFps ? "frame rate fell from " + Fmt.Num(prevFps) + " to " + Fmt.Num(fps) : null;
+
+            string cause, first;
+            if (gpuWhy != null) { cause = "gpu"; first = "GPU overload: " + gpuWhy; if (encWhy != null) effects.Add(encWhy); }
+            else if (encWhy != null) { cause = "encoder"; first = "Encoder stall: " + encWhy; }
+            else if (headsetWhy != null) { cause = "headset"; first = "Wi-Fi or headset: " + headsetWhy; }
+            else if (txKnown && tx < 0.2 * txUsual) { cause = "network"; first = "Network: " + txWhy; txWhy = null; }
+            else if (fpsKnown && prevFps >= 30 && fps < 5) { cause = "unknown"; first = "Freeze: " + fpsWhy; fpsWhy = null; }
+            else return null;
+            // The encoder and the stream take a few seconds to recover from a GPU overload: still the same freeze.
+            if (gpuRecent && cause != "gpu" && cause != "headset") { cause = "gpu"; first = "After a GPU overload: " + first.Substring(first.IndexOf(": ") + 2); }
+            if (headsetWhy != null && cause != "headset") effects.Add(headsetWhy);
+            if (txWhy != null) effects.Add(txWhy);
+            if (fpsWhy != null) effects.Add(fpsWhy);
+            return new KeyValuePair<string, string>(cause, first + (effects.Count > 0 ? ". Then: " + string.Join("; ", effects) : ""));
         }
 
         static double Get(Dictionary<string, double> r, string k)

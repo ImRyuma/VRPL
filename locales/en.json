@@ -146,5 +146,11 @@
   "app.tray.still_running": "Still recording in the background. Use Quit to stop it.",
   "app.tray.recording": "recording, {min} min",
   "viewer.series.nodata": "Not available for this session: this measure is not accessible with this streamer or this hardware.",
-  "app.sample.newlink": "seconds per row · NewLink uses {sec} s now"
+  "app.sample.newlink": "seconds per row · NewLink uses {sec} s now",
+  "viewer.group.vrchat": "VRChat",
+  "viewer.series.vrchat_cpu": "VRChat CPU",
+  "viewer.series.vrchat_gpu": "VRChat GPU",
+  "viewer.series.vrc_avatar_loads": "Avatars loaded",
+  "viewer.series.vrc_avatar_dl_mb": "Avatars downloaded",
+  "viewer.series.vrc_err": "VRChat errors"
 }

@@ -146,5 +146,11 @@
   "app.tray.still_running": "仍在后台记录。要停止请使用“退出”。",
   "app.tray.recording": "正在记录，{min} 分钟",
   "viewer.series.nodata": "此会话不可用：使用此串流软件或硬件时无法获取该测量值。",
-  "app.sample.newlink": "每行秒数 · NewLink 当前使用 {sec} 秒"
+  "app.sample.newlink": "每行秒数 · NewLink 当前使用 {sec} 秒",
+  "viewer.group.vrchat": "VRChat",
+  "viewer.series.vrchat_cpu": "VRChat CPU",
+  "viewer.series.vrchat_gpu": "VRChat GPU",
+  "viewer.series.vrc_avatar_loads": "已加载的模型",
+  "viewer.series.vrc_avatar_dl_mb": "已下载的模型",
+  "viewer.series.vrc_err": "VRChat 错误"
 }

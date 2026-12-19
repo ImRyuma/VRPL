@@ -146,5 +146,11 @@
   "app.tray.still_running": "Continue d'enregistrer en arrière-plan. « Quitter » pour l'arrêter.",
   "app.tray.recording": "enregistrement, {min} min",
   "viewer.series.nodata": "Pas disponible pour cette session : on n'a pas accès à cette mesure avec ce streamer ou ce matériel.",
-  "app.sample.newlink": "secondes par ligne · NewLink utilise {sec} s en ce moment"
+  "app.sample.newlink": "secondes par ligne · NewLink utilise {sec} s en ce moment",
+  "viewer.group.vrchat": "VRChat",
+  "viewer.series.vrchat_cpu": "CPU de VRChat",
+  "viewer.series.vrchat_gpu": "GPU de VRChat",
+  "viewer.series.vrc_avatar_loads": "Avatars chargés",
+  "viewer.series.vrc_avatar_dl_mb": "Avatars téléchargés",
+  "viewer.series.vrc_err": "Erreurs VRChat"
 }

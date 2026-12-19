@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace VRPerformanceLogger
@@ -19,6 +20,8 @@ namespace VRPerformanceLogger
         // 2026.11.21 05:48:45 Debug      -  [Behaviour] OnPlayerJoined <name>
         static readonly Regex VrcRx = new Regex(@"^(?<ts>\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}) (?<lvl>\w+)\s+-\s+(?<msg>.*)$", O);
         static readonly Regex EnterRoomRx = new Regex(@"\[Behaviour\] Entering Room: (?<w>.+)$", O);
+        // 2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] Download for avatar (Worn:0 Dist:8.57) (29.6 MB) started 0 seconds and completed 2 seconds after queueing.
+        static readonly Regex AvatarDlRx = new Regex(@"\[AssetBundleDownloadManager\] Download for avatar \(.*?\) \((?<mb>[0-9.]+) MB\)", O);
         static readonly Regex JoinRx = new Regex(@"\[Behaviour\] Joining (?<w>wrld_[0-9a-fA-F-]+)", O);
         static readonly Regex QuitRx = new Regex(@"(?i)OnApplicationQuit|VRChat is quitting|Application\.Quit", O);
 
@@ -74,6 +77,9 @@ namespace VRPerformanceLogger
             string lvl = m.Groups["lvl"].Value, msg = m.Groups["msg"].Value, ts = m.Groups["ts"].Value;
             if (msg.Contains("[Behaviour] OnPlayerJoined ")) { C.SetState("vrc_players", Math.Max(0, C.GetState("vrc_players", 0)) + 1); return; }
             if (msg.Contains("[Behaviour] OnPlayerLeft ")) { C.SetState("vrc_players", Math.Max(0, C.GetState("vrc_players", 0) - 1)); return; }
+            if (msg.Contains("[Behaviour] Avatar is Ready, Initializing")) { C.Acc.Add("vrc_avatar_loads", 1); return; }
+            var dl = AvatarDlRx.Match(msg);
+            if (dl.Success) { C.Acc.Add("vrc_avatar_dl_mb", double.Parse(dl.Groups["mb"].Value, CultureInfo.InvariantCulture)); return; }
             var w = EnterRoomRx.Match(msg);
             if (w.Success)
             {

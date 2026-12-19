@@ -146,5 +146,11 @@
   "app.tray.still_running": "バックグラウンドで記録を続けます。停止するには「終了」を使います。",
   "app.tray.recording": "記録中、{min} 分",
   "viewer.series.nodata": "このセッションでは利用できません：このストリーマーまたはハードウェアではこの計測値にアクセスできません。",
-  "app.sample.newlink": "秒ごとに1行 · NewLink が現在 {sec} 秒を使用中"
+  "app.sample.newlink": "秒ごとに1行 · NewLink が現在 {sec} 秒を使用中",
+  "viewer.group.vrchat": "VRChat",
+  "viewer.series.vrchat_cpu": "VRChat の CPU",
+  "viewer.series.vrchat_gpu": "VRChat の GPU",
+  "viewer.series.vrc_avatar_loads": "読み込まれたアバター",
+  "viewer.series.vrc_avatar_dl_mb": "ダウンロードしたアバター",
+  "viewer.series.vrc_err": "VRChat のエラー"
 }

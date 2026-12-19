@@ -182,6 +182,7 @@ The other columns are the same for every streamer:
 | `cpu`, `cpu_mhz`, `ram_free_mb`, `commit_pct`, `ac_power` | CPU %, actual CPU clock, free RAM, commit charge, mains power |
 | `vrchat_*`, `vrserver_*`, `vrcomp_*`, `other_enc` | per process CPU %, private MB, GPU %, encoder %; encoder use of programs other than the streamer's encoder |
 | `vrc_players`, `vrc_err`, `vrs_spam` | players in the VRChat instance, VRChat errors, "update pose without activate" spam in `vrserver.txt` |
+| `vrc_avatar_loads`, `vrc_avatar_dl_mb` | avatars VRChat loaded (each can make a frame hitch) and avatar MB it downloaded |
 
 With `sample_sec` above 1, a row combines its seconds: counters are summed, peaks keep the highest value, free memory
 and batteries the lowest, settings the last one, the rest is averaged. Freeze detection, incidents and the session
@@ -228,9 +229,18 @@ Sessions recorded by older versions (`sessions\<yyyyMMdd_HHmmss>\`) move into th
 starts. One still held open by an older logger stays where it is, is read there, and moves at the next start.
 
 An incident folder is written a few seconds after: a crash exit code of a VR or streamer process, a new crash dump, a
-display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze (throughput collapse,
-headset not answering pings, pose updates stalled for 250 ms or more, frame rate falling under 5: the streamer's, else
-SteamVR's), or a user mark.
+display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze, or a user mark.
+
+A freeze alert compares each second with the 10 seconds before and names the most likely cause first, then what
+followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `unknown`):
+
+- **GPU overload**: the game's GPU time per frame triples to 50 ms or more, one frame takes 250 ms or more on the GPU,
+  or the GPU load jumps to 98 % or more. The encoder then waits for the GPU and the stream throughput falls: these are
+  listed as consequences, and the next 5 seconds stay part of the same freeze.
+- **Encoder stall**: the encode time triples to 40 ms or more while the GPU is fine.
+- **Wi-Fi or headset**: 3 pings or more lost in one second, or pose updates stalled for 250 ms or more.
+- **Network**: the stream throughput falls under a fifth of its usual level with none of the above.
+- **Freeze**: the frame rate (the streamer's, else SteamVR's) falls from 30 or more to under 5 with none of the above.
 
 `sessions.csv` written by version 1.x gets the new columns added to its header the first time 2.0 appends a session.
 Sessions recorded by 1.x open in the viewer as before (their summary reads NewLink's settings from SteamVR's).

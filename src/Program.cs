@@ -707,6 +707,34 @@ namespace VRPerformanceLogger
             pico.Driver(pico.Logs[1], "[2026-11-21 05:48:48.002] [PSS] [warning] [3000|3001]pose.cpp:20 UpdatePose: enter pose recovery mode, since last: 312ms");
             var pr = Drain(core);
             Expect(o, "PICO service and driver logs", pr, "enc_lat_ms", 6, "frame_kb", 100, "enc_avg100_ms", 5, "svc_err", 1, "drv_fps", 89.5, "drv_fps_avg", 90, "pose_rec", 1, "pose_gap_ms", 312);
+
+            // VRChat log: avatars loaded and downloaded
+            var vrcLog = core.Sources.First(x => x.Id == "vrchat");
+            Parsers.VrChat(vrcLog, "2026.12.18 21:27:28 Debug      -  [Behaviour] Avatar is Ready, Initializing");
+            Parsers.VrChat(vrcLog, "2026.12.18 21:27:32 Debug      -  [Behaviour] Avatar is Ready, Initializing");
+            Parsers.VrChat(vrcLog, "2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] Download for avatar (Worn:0 Dist:8.57) (29.6 MB) started 0 seconds and completed 2 seconds after queueing.");
+            Expect(o, "VRChat avatars loaded and downloaded", Drain(core), "vrc_avatar_loads", 2, "vrc_avatar_dl_mb", 29.6);
+
+            // Freeze causes (values of a real GPU freeze: the game's GPU time and the GPU load jump, the encoder and the stream follow)
+            var gpuF = Core.FreezeCause(8, 22, 14.85, 60, 0, double.NaN, 133, 16, 135, 100, 38, 149, 9, false);
+            Check(o, "a GPU overload is reported as one, the throughput drop as its consequence", gpuF != null && gpuF.Value.Key == "gpu"
+                  && gpuF.Value.Value.StartsWith("GPU overload: the game's GPU time per frame rose from 16 to 133 ms, GPU at 100 %")
+                  && gpuF.Value.Value.Contains("encoding slowed from 9 to 149 ms") && gpuF.Value.Value.Contains("stream throughput fell"),
+                  gpuF == null ? "null" : gpuF.Value.Key + ": " + gpuF.Value.Value);
+            var gpuLoadF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, double.NaN, double.NaN, double.NaN, 100, 40, double.NaN, double.NaN, false);
+            Check(o, "a GPU load jump alone is a GPU freeze", gpuLoadF != null && gpuLoadF.Value.Key == "gpu", gpuLoadF == null ? "null" : gpuLoadF.Value.Value);
+            var encF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 80, 9, false);
+            Check(o, "an encoder stall without GPU load is an encoder freeze", encF != null && encF.Value.Key == "encoder", encF == null ? "null" : encF.Value.Value);
+            var netF = Core.FreezeCause(30, 30, 5, 80, 0, double.NaN, 12, 12, 15, 40, 40, 9, 9, false);
+            Check(o, "a throughput drop alone is a network freeze", netF != null && netF.Value.Key == "network" && netF.Value.Value.StartsWith("Network: stream throughput fell"),
+                  netF == null ? "null" : netF.Value.Value);
+            Check(o, "a steady second is no freeze", Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 9, 9, false) == null);
+            var hitchF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 16, 16, 459, 40, 40, 9, 9, false);
+            Check(o, "one very slow GPU frame is a GPU stutter", hitchF != null && hitchF.Value.Key == "gpu"
+                  && hitchF.Value.Value == "GPU overload: one frame took 459 ms on the GPU (usually 16 ms)", hitchF == null ? "null" : hitchF.Value.Value);
+            var afterF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 80, 9, true);
+            Check(o, "an encoder stall right after a GPU overload stays a GPU freeze", afterF != null && afterF.Value.Key == "gpu"
+                  && afterF.Value.Value.StartsWith("After a GPU overload: encoding slowed"), afterF == null ? "null" : afterF.Value.Value);
             Check(o, "PICO streaming follows its driver's frame rate", pico.IsStreaming(pr) == true);
             pico.PsServer(svc, "[2026-11-21 05:48:49.000] [PSS] [info] [12024|50060]encoder.cpp:99 SetEncoderParam: codec_config codec_type= 2,codec_mode= 0,w= 1472,h= 1472,bps= 76800,fps= 90,color_format= 0,bitrate_mode= 2,slice_enabled= 0");
             Check(o, "PICO encoder settings", core.GetState("enc_cfg_w", 0) == 1472 && core.GetState("enc_cfg_kbps", 0) == 76800 && core.GetState("enc_cfg_codec", 0) == 2, core.DumpState());
