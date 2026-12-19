@@ -368,12 +368,28 @@ namespace VRPerformanceLogger
             string metricsFile = Path.Combine(dir, "metrics.csv"), eventsFile = Path.Combine(dir, "events.jsonl");
             // The end: the last time written in its rows and events (a file's date can stay at its creation when the
             // logger is killed or the PC loses power), else the files' dates.
+            // One pass over each file, line by line: a session of several hours has tens of MB of them.
             DateTime end = start, t;
-            var rows = ReadShared(metricsFile).ToList();
-            var events = ReadShared(eventsFile).ToList();
-            if (rows.Count > 1 && rows[rows.Count - 1].Length >= 19
-                && DateTime.TryParseExact(rows[rows.Count - 1].Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t) && t > end) end = t;
-            var lastEvent = events.Count > 0 ? Regex.Match(events[events.Count - 1], "^\\{\"t\":\"([^\"]+)\"") : Match.Empty;
+            string head = null, lastRow = null, lastEventLine = null;
+            int fpsCol = -1, vrCol = -1, fpsN = 0, vrN = 0, freezes = 0, crashes = 0;
+            double fpsSum = 0, vrSum = 0, v;
+            foreach (string r in ReadShared(metricsFile))
+            {
+                if (head == null) { head = r; var h = r.Split(','); fpsCol = Array.IndexOf(h, "drv_fps"); vrCol = Array.IndexOf(h, "vr_fps"); continue; }
+                lastRow = r;
+                var c = r.Split(',');
+                if (fpsCol >= 0 && fpsCol < c.Length && double.TryParse(c[fpsCol], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { fpsSum += v; fpsN++; }
+                if (vrCol >= 0 && vrCol < c.Length && double.TryParse(c[vrCol], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { vrSum += v; vrN++; }
+            }
+            foreach (string l in ReadShared(eventsFile))
+            {
+                lastEventLine = l;
+                if (l.Contains("\"kind\":\"freeze_suspect\"")) freezes++;
+                else if (l.Contains("\"src\":\"process\",\"kind\":\"exit\",\"lvl\":\"error\"")) crashes++;
+            }
+            if (lastRow != null && lastRow.Length >= 19
+                && DateTime.TryParseExact(lastRow.Substring(0, 19), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t) && t > end) end = t;
+            var lastEvent = lastEventLine != null ? Regex.Match(lastEventLine, "^\\{\"t\":\"([^\"]+)\"") : Match.Empty;
             if (lastEvent.Success && DateTime.TryParseExact(lastEvent.Groups[1].Value, "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out t) && t > end) end = t;
             if (end == start)
                 foreach (string f in new[] { metricsFile, eventsFile })
@@ -383,12 +399,6 @@ namespace VRPerformanceLogger
                    + ",\n  \"duration_s\": " + Json.Value(Math.Round((end - start).TotalSeconds)) + "," + text.Substring(at + Recording.Length);
             try { File.WriteAllText(sj, text, new UTF8Encoding(false)); } catch (IOException) { return false; }   // no row twice: summary first
 
-            int freezes = 0, crashes = 0;
-            foreach (string l in events)
-            {
-                if (l.Contains("\"kind\":\"freeze_suspect\"")) freezes++;
-                else if (l.Contains("\"src\":\"process\",\"kind\":\"exit\",\"lvl\":\"error\"")) crashes++;
-            }
             string incidents = Path.Combine(dir, "incidents");
             var streamer = Regex.Match(text, "\"streamer\":\\{\"id\":\"([a-z]+)\"");
             var cells = new Dictionary<string, string>
@@ -398,24 +408,8 @@ namespace VRPerformanceLogger
                 { "incidents", (Directory.Exists(incidents) ? Directory.GetDirectories(incidents).Length : 0).ToString() },
                 { "process_crashes", crashes.ToString() }
             };
-            // Frame rates: the mean of the rows written.
-            if (rows.Count > 1)
-            {
-                var head = rows[0].Split(',');
-                foreach (var col in new[] { new[] { "drv_fps", "fps_mean" }, new[] { "vr_fps", "vr_fps_mean" } })
-                {
-                    int i = Array.IndexOf(head, col[0]);
-                    double v, sum = 0;
-                    int n = 0;
-                    if (i < 0) continue;
-                    foreach (string r in rows.Skip(1))
-                    {
-                        var c = r.Split(',');
-                        if (i < c.Length && double.TryParse(c[i], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) { sum += v; n++; }
-                    }
-                    if (n > 0) cells[col[1]] = Fmt.Num(sum / n);
-                }
-            }
+            if (fpsN > 0) cells["fps_mean"] = Fmt.Num(fpsSum / fpsN);
+            if (vrN > 0) cells["vr_fps_mean"] = Fmt.Num(vrSum / vrN);
             WriteIndexRow(dataDir, string.Join(",", IndexHeader.Select(h => { string c; return Csv(cells.TryGetValue(h, out c) ? c : ""); })));
             Log.Info("interrupted session closed: " + dir);
             return true;
