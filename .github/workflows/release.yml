@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [feature/ci-signpath]  # TEMP: test run, removed before merging
 
 permissions:
   contents: read
