@@ -23,6 +23,14 @@ namespace VRPerformanceLogger
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr handle);
 
+        public const int SW_SHOWNORMAL = 1;
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr window, int command);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
 

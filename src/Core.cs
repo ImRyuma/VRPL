@@ -19,7 +19,7 @@ namespace VRPerformanceLogger
     /// </summary>
     internal sealed class Core
     {
-        public const string Version = "2.1.0";
+        public const string Version = "2.1.1";
 
         static readonly HashSet<string> KeyProcs = new HashSet<string>
         {

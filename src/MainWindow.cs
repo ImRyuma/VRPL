@@ -377,6 +377,9 @@ namespace VRPerformanceLogger
         public void ShowFront()
         {
             if (!Visible) Show();
+            // A program that starts the logger with a hidden window (NewLink, through Node's windowsHide) makes Windows
+            // turn the first Show into a hide while Visible stays true: show it again for real.
+            if (!Native.IsWindowVisible(Handle)) Native.ShowWindow(Handle, Native.SW_SHOWNORMAL);
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
