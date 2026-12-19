@@ -51,7 +51,7 @@ namespace VRPerformanceLogger
 
         readonly Dictionary<string, long> frameStart = new Dictionary<string, long>();
         DateTime lastDriverFpsUtc = DateTime.MinValue, closingUtc = DateTime.MinValue;
-        public int AppStarts, ServiceStarts;
+        public int AppStarts;
 
         public PicoStreamer()
         {
@@ -59,7 +59,9 @@ namespace VRPerformanceLogger
             Logs.Add(new LogSource("driver", Path.Combine(AppDir, @"openvr_driver\driver_pico.log"), Driver));
             Logs.Add(new LogSource("pico_app", Path.Combine(AppDir, "logs"), "pico_connect*.log", PicoApp)
             {
-                Accept = n => !n.StartsWith("pico_connect_", StringComparison.OrdinalIgnoreCase)
+                Accept = n => !n.StartsWith("pico_connect_", StringComparison.OrdinalIgnoreCase),
+                // Multi-line JSON (account, PC and device ids) and lines that carry the device id or serial stay out of the copy.
+                KeepRaw = l => l.StartsWith("[") && !HasIds(l)
             });
             Logs.Add(new LogSource("pico_sdk", Path.Combine(AppDir, @"logs\pico_connect_sdk.log"), Warnings) { KeepRaw = l => !l.Contains("] [PSS] [debug] ") });
             Logs.Add(new LogSource("overlay", Path.Combine(AppDir, @"openvr_app\PICOConnect.log"), Warnings) { KeepRaw = l => !l.Contains("EventHandle: Get EventHandle") });
@@ -93,15 +95,22 @@ namespace VRPerformanceLogger
         public override void Attach(Core core)
         {
             base.Attach(core);
-            AppStarts = ServiceStarts = 0;
+            AppStarts = 0;
         }
 
-        public override bool? IsStreaming(Dictionary<string, double> row) { return (DateTime.UtcNow - lastDriverFpsUtc).TotalSeconds < 3; }
+        public override bool? IsStreaming(Dictionary<string, double> row)
+        {
+            if (lastDriverFpsUtc == DateTime.MinValue) return null;   // driver_pico.log not written: SteamVR's frames decide
+            return (DateTime.UtcNow - lastDriverFpsUtc).TotalSeconds < 3;
+        }
+
+        static bool HasIds(string l) { return l.Contains("device_id") || l.Contains("vr_sn") || l.Contains("user_id"); }
 
         /// <summary>Sets the encoder state from the service log when recording starts mid-session.</summary>
         public override void OnSessionStart(bool mid)
         {
-            AppStarts = ServiceStarts = 0;
+            AppStarts = 0;
+            if (!mid) C.SetState("dashboard", 0);   // a dashboard left open when SteamVR closed
             var svc = Logs[0];
             try { ReplayEncoder(svc.ReadTail(8 << 20)); }
             catch (Exception ex) { Log.ErrorOnce("encreplay", "encoder config replay failed", ex); }
@@ -111,7 +120,6 @@ namespace VRPerformanceLogger
         {
             if (!main) return;
             if (name.Equals("PICO Connect", StringComparison.OrdinalIgnoreCase)) AppStarts++;
-            if (name.Equals("ps_server", StringComparison.OrdinalIgnoreCase)) ServiceStarts++;
         }
 
         public override bool OnProcessExit(string key, bool main, long? code, string detail)
@@ -348,6 +356,9 @@ namespace VRPerformanceLogger
             if (t.Success) kind = "tracking:" + t.Groups["key"].Value;
             else if (msg.StartsWith("app version", StringComparison.Ordinal)) kind = "app_start";
             else kind = Parsers.KindOf(msg);
+            int cut = msg.IndexOfAny(new[] { '{', '[', '?' });   // parameters, JSON and URL queries carry the serial and device id
+            if (cut > 0) msg = msg.Substring(0, cut).TrimEnd();
+            else if (cut == 0 || HasIds(msg)) return;
             C.Emit("pico_app", kind, lvl, msg, null, kind == "app_start" ? 60 : 10, ts);
         }
 

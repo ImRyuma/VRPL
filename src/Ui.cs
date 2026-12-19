@@ -15,7 +15,7 @@ namespace VRPerformanceLogger
     {
         public bool Dark;
         public Color Bg, Side, Card, CardHover, Border, Text, Text2, Text3, Accent, Accent2, Good, Warn, Bad;
-        public Font Body, Small, Title, Value, Brand;
+        public Font Body, Small, Title, Value, Brand, BodyBold, Icon8, Icon10, Icon11;
         public string IconFont;
 
         public static Theme Load()
@@ -50,7 +50,16 @@ namespace VRPerformanceLogger
             t.Value = new Font(display, 15f, FontStyle.Bold);
             t.Brand = new Font(display, 10.5f, FontStyle.Bold);
             t.IconFont = Family("Segoe Fluent Icons", "Segoe MDL2 Assets");
+            t.BodyBold = new Font(t.Body, FontStyle.Bold);
+            t.Icon8 = new Font(t.IconFont, 8f);
+            t.Icon10 = new Font(t.IconFont, 10.5f);
+            t.Icon11 = new Font(t.IconFont, 11f);
             return t;
+        }
+
+        public void DisposeFonts()
+        {
+            foreach (var f in new[] { Body, Small, Title, Value, Brand, BodyBold, Icon8, Icon10, Icon11 }) f.Dispose();
         }
 
         static Color Hex(int rgb) { return Color.FromArgb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
@@ -204,8 +213,7 @@ namespace VRPerformanceLogger
             int x = D(14);
             if (Glyph != null)
             {
-                using (var f = new Font(T.IconFont, 10.5f))
-                    Theme.DrawText(g, Glyph, f, fg, new Rectangle(x, 0, D(20), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+                Theme.DrawText(g, Glyph, T.Icon10, fg, new Rectangle(x, 0, D(20), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
                 x += D(24);
             }
             Theme.DrawText(g, Text, T.Body, fg, new Rectangle(x, 0, Width - x - D(10), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
@@ -237,8 +245,7 @@ namespace VRPerformanceLogger
                 using (var b = new SolidBrush(T.Accent)) g.FillRectangle(b, 0, D(9), D(3), Height - D(18));
             }
             Color fg = selected ? (T.Dark ? Color.FromArgb(0xc9, 0xd3, 0xff) : T.Accent) : T.Text2;
-            using (var f = new Font(T.IconFont, 11f))
-                Theme.DrawText(g, Glyph ?? "", f, fg, new Rectangle(D(10), 0, D(22), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+            Theme.DrawText(g, Glyph ?? "", T.Icon11, fg, new Rectangle(D(10), 0, D(22), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
             Theme.DrawText(g, Text, T.Body, fg, new Rectangle(D(40), 0, Width - D(44), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             FocusRing(g, ClientRectangle, D(9));
         }
@@ -250,7 +257,7 @@ namespace VRPerformanceLogger
         public string Title = "", Unit = "", Format = "0.0";
         double value = double.NaN;
 
-        public Tile(Theme t) : base(t) { }
+        public Tile(Theme t) : base(t) { TabStop = false; }
 
         /// <summary>Repaints only when the shown text changes.</summary>
         public void Push(double v)
@@ -288,7 +295,7 @@ namespace VRPerformanceLogger
         public Color Dot;
         public int RightReserve;
 
-        public StatusCard(Theme t) : base(t) { }
+        public StatusCard(Theme t) : base(t) { TabStop = false; }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -312,7 +319,7 @@ namespace VRPerformanceLogger
     {
         public string Head = "", Body = "";
 
-        public Banner(Theme t) : base(t) { }
+        public Banner(Theme t) : base(t) { TabStop = false; }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -321,8 +328,7 @@ namespace VRPerformanceLogger
             var r = new RectangleF(0, 0, Width - 1, Height - 1);
             Theme.FillRound(g, Theme.Mix(T.Bg, T.Warn, T.Dark ? 0.1 : 0.12), r, D(11));
             Theme.DrawRound(g, Theme.Mix(T.Bg, T.Warn, 0.45), r, D(11));
-            using (var f = new Font(T.IconFont, 11f))
-                Theme.DrawText(g, "\uE7BA", f, T.Warn, new Rectangle(D(10), 0, D(24), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+            Theme.DrawText(g, "\uE7BA", T.Icon11, T.Warn, new Rectangle(D(10), 0, D(24), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
             var hs = TextRenderer.MeasureText(g, Head, T.Small, Size.Empty, TextFormatFlags.NoPadding);
             int x = D(40);
             Theme.DrawText(g, Head, T.Small, T.Warn, new Rectangle(x, 0, hs.Width + D(4), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
@@ -338,7 +344,21 @@ namespace VRPerformanceLogger
         public event EventHandler CheckedChanged;
         public bool Checked { get { return on; } set { if (on == value) return; on = value; Invalidate(); if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty); } }
 
-        public ToggleSwitch(Theme t) : base(t) { TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.CheckButton; }
+        public ToggleSwitch(Theme t) : base(t)
+        {
+            TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.CheckButton;
+            SetStyle(ControlStyles.StandardDoubleClick, false);   // two quick clicks are two clicks
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance() { return new SwitchAccess(this); }
+
+        /// <summary>Tells screen readers whether the switch is on.</summary>
+        sealed class SwitchAccess : ControlAccessibleObject
+        {
+            readonly ToggleSwitch owner;
+            public SwitchAccess(ToggleSwitch o) : base(o) { owner = o; }
+            public override AccessibleStates State { get { return base.State | (owner.Checked ? AccessibleStates.Checked : AccessibleStates.None); } }
+        }
 
         protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
 
@@ -362,9 +382,13 @@ namespace VRPerformanceLogger
         int value = 1;
         public int Minimum = 1, Maximum = 30;
         public event EventHandler ValueChanged;
-        public int Value { get { return value; } set { int v = Math.Max(Minimum, Math.Min(Maximum, value)); if (v == this.value) return; this.value = v; Invalidate(); if (ValueChanged != null) ValueChanged(this, EventArgs.Empty); } }
+        public int Value { get { return value; } set { int v = Math.Max(Minimum, Math.Min(Maximum, value)); if (v == this.value) return; this.value = v; AccessibleDescription = v.ToString(); Invalidate(); if (ValueChanged != null) ValueChanged(this, EventArgs.Empty); } }
 
-        public Stepper(Theme t) : base(t) { TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.SpinButton; }
+        public Stepper(Theme t) : base(t)
+        {
+            TabStop = true; Cursor = Cursors.Hand; AccessibleRole = AccessibleRole.SpinButton; AccessibleDescription = "1";
+            SetStyle(ControlStyles.StandardDoubleClick, false);   // clicking + five times quickly adds 5
+        }
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
@@ -435,7 +459,7 @@ namespace VRPerformanceLogger
             {
                 int k = i;
                 var it = new ToolStripMenuItem(Items[i]) { ForeColor = T.Text, Checked = i == index, Padding = new Padding(D(4), D(4), D(4), D(4)) };
-                if (i == index) it.Font = new Font(T.Body, FontStyle.Bold);
+                if (i == index) it.Font = T.BodyBold;
                 it.Click += (o, a) => SelectedIndex = k;
                 menu.Items.Add(it);
             }
@@ -452,10 +476,9 @@ namespace VRPerformanceLogger
             Theme.FillRound(g, Hover ? T.CardHover : T.Bg, r, D(9));
             Theme.DrawRound(g, T.Border, r, D(9));
             string s = index >= 0 && index < Items.Count ? Items[index] : "";
-            AccessibleName = s;
+            AccessibleDescription = s;   // the name is the label next to it
             Theme.DrawText(g, s, T.Body, T.Text, new Rectangle(D(12), 0, Width - D(40), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            using (var f = new Font(T.IconFont, 8f))
-                Theme.DrawText(g, "\uE70D", f, T.Text2, new Rectangle(Width - D(30), 0, D(20), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+            Theme.DrawText(g, "\uE70D", T.Icon8, T.Text2, new Rectangle(Width - D(30), 0, D(20), Height), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
             FocusRing(g, ClientRectangle, D(9));
         }
 

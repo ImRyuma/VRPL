@@ -24,11 +24,20 @@ namespace VRPerformanceLogger
 
         public string CurrentPath;
         public StreamWriter Raw;                // set while a session is recording
-        public long Lines;
         ulong fileId;
         long pos = -1;
         byte[] carry = new byte[0];
         DateTime lastResolveUtc = DateTime.MinValue;
+
+        /// <summary>Forgets the read position: the next poll starts at the end of the newest file (a streamer followed again).</summary>
+        public void SkipToEnd()
+        {
+            CurrentPath = FixedPath;
+            lastResolveUtc = DateTime.MinValue;
+            pos = -1;
+            fileId = 0;
+            carry = new byte[0];
+        }
 
         public LogSource(string id, string fixedPath, Action<LogSource, string> parse)
         {
@@ -125,7 +134,6 @@ namespace VRPerformanceLogger
         void Handle(string line)
         {
             if (line.Length == 0) return;
-            Lines++;
             var raw = Raw;
             if (raw != null && (KeepRaw == null || KeepRaw(line)))
             {

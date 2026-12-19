@@ -131,6 +131,8 @@ namespace VRPerformanceLogger
         {
             if (setting != "auto")
                 return all.FirstOrDefault(s => s.Id == setting) ?? all.First(s => s.Id == "none");
+            // NewLink's driver names the headset family (pico, oculus, vive), not itself: its fresh live files come first.
+            foreach (var s in all) if (s.Id == "newlink" && s.Detect(snap)) return s;
             if (!string.IsNullOrEmpty(hmdSystem))
             {
                 string h = hmdSystem.ToLowerInvariant();

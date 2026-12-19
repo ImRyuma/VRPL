@@ -8,6 +8,9 @@ namespace VRPerformanceLogger
     /// <summary>Win32 / NT calls used by the logger. All of them work without administrator rights.</summary>
     internal static class Native
     {
+        [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(int processId);
+
         public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         public const uint STILL_ACTIVE = 259;
 

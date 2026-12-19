@@ -121,6 +121,8 @@ namespace VRPerformanceLogger
         readonly Dictionary<string, List<float>> series = new Dictionary<string, List<float>>();
         readonly Dictionary<string, double> sums = new Dictionary<string, double>();
         public readonly List<string> Worlds = new List<string>();
+        /// <summary>The world entered last (the window reads it while the core thread adds to Worlds).</summary>
+        public volatile string LastWorld;
         public int Rows, StreamingSeconds, AcRows, AcKnownRows;
         public int Incidents, Crashes, FreezeSuspects, PingSpikes, SettingsChanges;
         public string StaticJson = "{}";
@@ -161,12 +163,6 @@ namespace VRPerformanceLogger
         }
 
         public void WriteEvent(string json) { events.WriteLine(json); }
-
-        public void WriteMetrics(string line, Dictionary<string, double> row)
-        {
-            WriteMetricsLine(line);
-            Observe(row);
-        }
 
         /// <summary>One metrics.csv row (it may cover several seconds, see MetricsAggregator).</summary>
         public void WriteMetricsLine(string line)
@@ -250,11 +246,24 @@ namespace VRPerformanceLogger
         public void Close(DateTime end, string reason, string dataDir, bool quick)
         {
             Flush();
-            try { metrics.Dispose(); events.Dispose(); } catch { }
-            foreach (var w in raw.Values) { try { w.Dispose(); } catch { } }
+            CloseFiles();
             try { WriteSessionJson(end, reason); } catch (Exception ex) { Log.Error("session.json failed", ex); }
             try { AppendIndex(dataDir, end, reason); } catch (Exception ex) { Log.Error("sessions.csv failed", ex); }
             if (!quick) CompressRaw(Dir);
+        }
+
+        void CloseFiles()
+        {
+            try { metrics.Dispose(); } catch { }
+            try { events.Dispose(); } catch { }
+            foreach (var w in raw.Values) { try { w.Dispose(); } catch { } }
+        }
+
+        /// <summary>A session whose start failed: its files are closed and its folder removed.</summary>
+        public void Abandon()
+        {
+            CloseFiles();
+            try { Directory.Delete(Dir, true); SessionStore.RemoveEmptyDay(Dir); } catch { }
         }
 
         public static void CompressRaw(string sessionDir)
@@ -289,7 +298,7 @@ namespace VRPerformanceLogger
 
         void AppendIndex(string dataDir, DateTime end, string reason)
         {
-            string path = Path.Combine(dataDir, "sessions.csv");
+            string path = Path.Combine(dataDir, "sessions.csv"), pendingPath = Path.Combine(dataDir, "sessions.pending.csv");
             bool header = !File.Exists(path);
             UpgradeIndexHeader(path);
             Func<string, string> steam = k => { string sv; return SteamAtStart != null && SteamAtStart.TryGetValue(k, out sv) ? sv : ""; };
@@ -310,19 +319,29 @@ namespace VRPerformanceLogger
                 Fmt.Num(sums.TryGetValue("sync_fail", out v) ? v : 0), Fmt.Num(sums.TryGetValue("dash_open", out v) ? v : 0),
                 FreezeSuspects.ToString(), Incidents.ToString(), Crashes.ToString(), st("pico_app_starts"),
                 string.Join(" | ", Worlds.Distinct()), Fmt.Num(AcKnownRows > 0 ? 100.0 * AcRows / AcKnownRows : double.NaN),
-                Mean("hmd_fps"), Mean("hmd_total_ms"), Mean("hmd_decode_ms"), PatchedFlag,
+                Mean("hmd_fps"), Mean("hmd_total_ms"), Mean("hmd_decode_ms"), "",
                 StreamerId, Mean("vr_fps"), Mean("vr_app_fps"), Mean("vr_app_gpu_ms"),
                 Fmt.Num(sums.TryGetValue("vr_reproj", out v) ? v : double.NaN), Fmt.Num(sums.TryGetValue("vr_dropped", out v) ? v : double.NaN)
             };
-            var line = string.Join(",", cells.Select(Csv));
-            using (var w = Open(path))
+            var lines = new List<string>();
+            // Rows that could not be written before (sessions.csv open in a program that locks it, such as Excel).
+            try { if (File.Exists(pendingPath)) lines.AddRange(File.ReadAllLines(pendingPath, Encoding.UTF8)); } catch (IOException) { }
+            lines.Add(string.Join(",", cells.Select(Csv)));
+            try
             {
-                if (header) w.WriteLine(string.Join(",", IndexHeader));
-                w.WriteLine(line);
+                using (var w = Open(path))
+                {
+                    if (header) w.WriteLine(string.Join(",", IndexHeader));
+                    foreach (var l in lines) w.WriteLine(l);
+                }
+                if (lines.Count > 1) File.Delete(pendingPath);
+            }
+            catch (IOException ex)
+            {
+                Log.Warn("sessions.csv is locked (" + ex.Message + "): its row waits in sessions.pending.csv");
+                File.AppendAllText(pendingPath, lines[lines.Count - 1] + "\r\n", new UTF8Encoding(false));
             }
         }
-
-        public string PatchedFlag = "";
 
         /// <summary>A sessions.csv written by an older version has fewer columns: its header gets the new ones.</summary>
         static void UpgradeIndexHeader(string path)
@@ -330,9 +349,9 @@ namespace VRPerformanceLogger
             try
             {
                 if (!File.Exists(path)) return;
+                string want = string.Join(",", IndexHeader), first = File.ReadLines(path, Encoding.UTF8).FirstOrDefault();
+                if (first == null || first == want || !want.StartsWith(first + ",", StringComparison.Ordinal)) return;   // read it all only when it changes
                 var lines = File.ReadAllLines(path, Encoding.UTF8);
-                string want = string.Join(",", IndexHeader);
-                if (lines.Length == 0 || lines[0] == want || !want.StartsWith(lines[0] + ",", StringComparison.Ordinal)) return;
                 lines[0] = want;
                 File.WriteAllLines(path, lines, new UTF8Encoding(false));
             }
@@ -481,6 +500,17 @@ namespace VRPerformanceLogger
             if (Directory.Exists(bg))
                 foreach (string f in Directory.GetFiles(bg, "events_*.jsonl"))
                     if ((DateTime.Now - File.GetLastWriteTime(f)).TotalDays > days) { try { File.Delete(f); } catch { } }
+            // Incidents between sessions (a driver or hardware warning that repeats all day): the newest 100 within the days kept.
+            string bgInc = Path.Combine(bg, "incidents");
+            if (Directory.Exists(bgInc))
+            {
+                var inc = Directory.GetDirectories(bgInc).OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal).ToList();
+                for (int i = 0; i < inc.Count; i++)
+                    if (i >= 100 || (DateTime.Now - Directory.GetCreationTime(inc[i])).TotalDays > days)
+                    {
+                        try { Directory.Delete(inc[i], true); } catch (Exception ex) { Log.ErrorOnce("ret:" + inc[i], "retention delete failed", ex); }
+                    }
+            }
         }
 
         static long DirSize(string d)

@@ -127,7 +127,6 @@ namespace VRPerformanceLogger
                 if (!File.Exists(file)) return false;
                 DateTime m = File.GetLastWriteTimeUtc(file);
                 if (m == stamp) return false;
-                stamp = m;
                 foreach (string raw in File.ReadAllLines(file))
                 {
                     string line = raw.Trim();
@@ -137,6 +136,7 @@ namespace VRPerformanceLogger
                     if (line.Substring(0, eq).Trim().ToLowerInvariant() == "sample_sec" && int.TryParse(line.Substring(eq + 1).Trim(), out n))
                         sampleSec = Math.Max(1, Math.Min(30, n));
                 }
+                stamp = m;   // only once read: a read during NewLink's write is tried again
             }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
@@ -145,6 +145,5 @@ namespace VRPerformanceLogger
 
         public NewLinkLive Live { get { return live; } }
         public DriverLive Driver { get { return driver; } }
-        public DriverLive Runtime { get { return runtime; } }
     }
 }

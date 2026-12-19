@@ -60,7 +60,7 @@ namespace VRPerformanceLogger
             if (opt.DataDir != null) cfg.DataDir = Path.GetFullPath(opt.DataDir);
             string moved = opt.DataDir == null && !opt.SelfTest ? Legacy.MoveOldData(cfg.DataDir) : null;
             Directory.CreateDirectory(cfg.DataDir);
-            Log.Init(cfg.DataDir, opt.ViewerOnly ? "viewer.log" : "logger.log");
+            Log.Init(cfg.DataDir, opt.SelfTest ? "selftest.log" : opt.ViewerOnly ? "viewer.log" : "logger.log");
             if (moved != null) Log.Info(moved);
             string days = opt.SelfTest ? null : SessionStore.Migrate(cfg.DataDir);
             if (days != null) Log.Info(days);
@@ -72,29 +72,32 @@ namespace VRPerformanceLogger
             if (opt.ViewerOnly) return RunViewer(cfg, opt);
 
             bool created;
-            // One logger per data folder: a test run with --data records next to the installed logger.
-            string lockName = opt.DataDir == null ? @"Local\VRPerformanceLogger"
-                            : @"Local\VRPerformanceLogger." + (cfg.DataDir.ToLowerInvariant().GetHashCode() & 0x7fffffff).ToString("x8");
-            using (var mutex = new Mutex(true, lockName, out created))
+            // One logger per data folder: a test run with --data records next to the installed logger, with its own signals.
+            string suffix = opt.DataDir == null ? "" : "." + (cfg.DataDir.ToLowerInvariant().GetHashCode() & 0x7fffffff).ToString("x8");
+            using (var mutex = new Mutex(true, @"Local\VRPerformanceLogger" + suffix, out created))
             {
                 if (!created)
                 {
+                    Native.AllowSetForegroundWindow(-1);   // ASFW_ANY: the running logger may bring its window to the front
                     if (opt.OpenViewer)
                     {
                         // Ask the running logger to open its viewer (an app bundling the logger can use the same signal); the URL lands in viewer.url.
                         try
                         {
-                            using (var ev = EventWaitHandle.OpenExisting(opt.NoBrowser ? TrayApp.StartViewerEvent : TrayApp.OpenViewerEvent)) ev.Set();
+                            using (var ev = EventWaitHandle.OpenExisting((opt.NoBrowser ? TrayApp.StartViewerEvent : TrayApp.OpenViewerEvent) + suffix)) ev.Set();
                             return 0;
                         }
                         catch (Exception ex) { Log.Error("could not signal the running logger", ex); return 2; }
                     }
                     // Started again (Start menu, desktop shortcut): the running logger shows its window.
                     if (!opt.NoTray && !opt.Background)
-                        try { using (var ev = EventWaitHandle.OpenExisting(TrayApp.ShowWindowEvent)) ev.Set(); return 0; }
+                        try { using (var ev = EventWaitHandle.OpenExisting(TrayApp.ShowWindowEvent + suffix)) ev.Set(); return 0; }
                         catch (Exception ex) { Log.Error("could not signal the running logger", ex); }
                     return 1;
                 }
+                // Created before the slow start below, so a click on the shortcut meanwhile is not lost.
+                var signals = new[] { TrayApp.OpenViewerEvent, TrayApp.StartViewerEvent, TrayApp.ShowWindowEvent }
+                    .Select(n => new EventWaitHandle(false, EventResetMode.AutoReset, n + suffix)).ToArray();
                 try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("unhandled exception", e.ExceptionObject as Exception);
                 var core = new Core(cfg);
@@ -118,31 +121,44 @@ namespace VRPerformanceLogger
                     // The window opens when a person starts the logger; not at logon (--background), not when another
                     // program starts it (managed_by), not when only the viewer was asked for.
                     bool window = opt.Shot != null || (!opt.Background && cfg.ManagedBy.Length == 0 && !opt.OpenViewer && opt.DurationSec <= 0);
-                    var tray = new TrayApp(core, cfg, opt.DurationSec, window) { ShotFile = opt.Shot };
+                    var tray = new TrayApp(core, cfg, opt.DurationSec, window, signals) { ShotFile = opt.Shot };
                     if (opt.OpenViewer) tray.OpenViewer(!opt.NoBrowser, null);
                     Application.Run(tray);
                     core.Stop(tray.ExitReason, tray.QuickExit);
                 }
-                GC.KeepAlive(mutex);
             }
             return 0;
         }
 
         /// <summary>
-        /// --stop: asks the running logger to close its session and quit (the installer and uninstaller use it), and
-        /// waits up to 30 s for it to exit. 0 = it stopped or was not running.
+        /// --stop: asks the running logger and standalone viewers to quit (the logger closes its session first), and
+        /// waits up to 30 s for their locks to go, as the installer does. 0 = they stopped or none was running.
         /// </summary>
         static int StopRunning()
         {
             try
             {
-                var others = Process.GetProcessesByName("VRPerformanceLogger").Where(p => p.Id != Process.GetCurrentProcess().Id).ToList();
                 try { using (var ev = EventWaitHandle.OpenExisting(@"Local\VRPerformanceLogger.Stop")) ev.Set(); }
-                catch (WaitHandleCannotBeOpenedException) { }
-                foreach (var p in others) if (!p.WaitForExit(30000)) return 1;
-                return 0;
+                catch (WaitHandleCannotBeOpenedException) { return 0; }
+                for (int i = 0; i < 60; i++)
+                {
+                    if (!Held(@"Local\VRPerformanceLogger") && !Held(ViewerLock)) return 0;
+                    Thread.Sleep(500);
+                }
+                return 1;
             }
             catch (Exception ex) { Log.Error("stop failed", ex); return 2; }
+        }
+
+        /// <summary>Held by every standalone viewer, so that updates (installer, --stop) wait for it to quit.</summary>
+        const string ViewerLock = @"Local\VRPerformanceLogger.Viewer";
+
+        static bool Held(string name)
+        {
+            Mutex m;
+            if (!Mutex.TryOpenExisting(name, out m)) return false;
+            m.Dispose();
+            return true;
         }
 
         /// <summary>
@@ -156,10 +172,14 @@ namespace VRPerformanceLogger
             string urlFile = Path.Combine(cfg.DataDir, "viewer-standalone.url");
             try
             {
-                string url = server.Open();
-                File.WriteAllText(urlFile, url);
-                if (!opt.NoBrowser) Process.Start(url);
-                server.Stopped.WaitOne();
+                using (new Mutex(false, ViewerLock))
+                using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\VRPerformanceLogger.Stop"))
+                {
+                    string url = server.Open();
+                    File.WriteAllText(urlFile, url);
+                    if (!opt.NoBrowser) Process.Start(url);
+                    WaitHandle.WaitAny(new WaitHandle[] { server.Stopped, stop });   // page closed for 15 min, or an update or --stop
+                }
                 return 0;
             }
             catch (Exception ex) { Log.Error("standalone viewer failed", ex); return 2; }
@@ -183,6 +203,7 @@ namespace VRPerformanceLogger
         readonly DateTime started = DateTime.Now;
         readonly int durationSec;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
+        Font boldMenu;
         MainWindow window;
         int shown = -1;
         bool toldHidden;
@@ -196,16 +217,16 @@ namespace VRPerformanceLogger
         readonly ViewerServer viewer;
         readonly EventWaitHandle openViewerSignal, startViewerSignal, showWindowSignal;
 
-        public TrayApp(Core core, Config cfg, int durationSec, bool showWindow)
+        public TrayApp(Core core, Config cfg, int durationSec, bool showWindow, EventWaitHandle[] signals)
         {
             this.core = core;
             this.cfg = cfg;
             this.durationSec = durationSec;
             icons = new[] { MakeIcon(Color.FromArgb(150, 150, 150)), MakeIcon(Color.FromArgb(40, 190, 80)), MakeIcon(Color.FromArgb(240, 150, 30)) };
             viewer = new ViewerServer(core.DataDir, () => core.CurrentSessionDir);
-            openViewerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenViewerEvent);
-            startViewerSignal = new EventWaitHandle(false, EventResetMode.AutoReset, StartViewerEvent);
-            showWindowSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEvent);
+            openViewerSignal = signals[0];
+            startViewerSignal = signals[1];
+            showWindowSignal = signals[2];
             icon = new NotifyIcon { Icon = icons[0], Text = "VR Performance Logger", ContextMenuStrip = menu, Visible = true };
             ApplyTexts();
             icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
@@ -221,9 +242,12 @@ namespace VRPerformanceLogger
         /// <summary>The tray menu in the current language (called again when the language changes).</summary>
         public void ApplyTexts()
         {
+            var olds = menu.Items.Cast<ToolStripItem>().ToList();
             menu.Items.Clear();
+            foreach (var old in olds) old.Dispose();
             var showItem = menu.Items.Add(Texts.T("app.tray.show"), null, (s, e) => ShowWindow());
-            showItem.Font = new Font(showItem.Font, FontStyle.Bold);
+            if (boldMenu == null) boldMenu = new Font(showItem.Font, FontStyle.Bold);
+            showItem.Font = boldMenu;
             menu.Items.Add(Texts.T("app.open_viewer"), null, (s, e) => OpenViewer(true, null));
             menu.Items.Add(Texts.T("app.mark", "hotkey", cfg.Hotkey), null, (s, e) => { core.Mark("tray menu"); SystemSounds.Asterisk.Play(); });
             menu.Items.Add(Texts.T("app.open_folder"), null, (s, e) => OpenFolder(core.CurrentSessionDir ?? core.DataDir));
@@ -457,6 +481,8 @@ namespace VRPerformanceLogger
         }
 
         // ------------------------------------------------------------------ what this PC has right now
+        static double Val(Dictionary<string, double> r, string k) { double v; return r.TryGetValue(k, out v) ? v : double.NaN; }
+
         static void Live(TextWriter o, Core core, Config cfg, string hmdSample)
         {
             var nv = new Nvml();
@@ -474,11 +500,11 @@ namespace VRPerformanceLogger
             o.WriteLine("WDDM GPUs (any vendor): " + gs.Describe());
             var gr = new Dictionary<string, double>();
             var gp = new Dictionary<int, double[]>();
-            gs.Sample(gr, gp);
+            gs.Sample(gr, gp, true);
             Thread.Sleep(1000);
             gr = new Dictionary<string, double>();
             gp = new Dictionary<int, double[]>();
-            gs.Sample(gr, gp);
+            gs.Sample(gr, gp, true);
             o.WriteLine("  main GPU: " + Dump(gr));
             var cc = new CpuClock();
             Thread.Sleep(300);
@@ -522,7 +548,8 @@ namespace VRPerformanceLogger
                         var vrRow = new Dictionary<string, double>();
                         ov.Fill(vrRow);
                         o.WriteLine("  over 1 s: " + Dump(vrRow));
-                        Check(o, "SteamVR frame timing gives frames shown per second", vrRow.ContainsKey("vr_fps") && vrRow["vr_fps"] > 0, Dump(vrRow));
+                        // Information only: a headset asleep shows no frames, and this PC's state must not fail the self-test.
+                        o.WriteLine("  frames shown in 1 s: " + (vrRow.ContainsKey("vr_fps") ? Fmt.Num(vrRow["vr_fps"]) : "none (headset asleep?)"));
                     }
                 }
             }
@@ -686,7 +713,7 @@ namespace VRPerformanceLogger
             var rt = new DriverLive(rf);
             var rrow = new Dictionary<string, double>();
             bool rfill = rt.Fill(rrow, DateTime.UtcNow);
-            Check(o, "NewLink runtime values and game", rfill && rt.Streaming && rt.Game == "Phasmophobia" && rrow["drv_fps"] == 89 && rrow["enc_cfg_w"] == 2208,
+            Check(o, "NewLink runtime values and game", rfill && rt.Streaming && rt.Game == "Phasmophobia" && Val(rrow, "drv_fps") == 89 && Val(rrow, "enc_cfg_w") == 2208,
                   rt.Game + " " + string.Join(",", rrow.Select(kv => kv.Key + "=" + kv.Value)));
             File.WriteAllText(rf, "{\"source\":\"openxr\",\"game\":\"\",\"streaming\":0,\"fps\":90}");
             File.SetLastWriteTimeUtc(rf, DateTime.UtcNow.AddSeconds(1));   // a new file, even within the same clock tick
@@ -720,6 +747,14 @@ namespace VRPerformanceLogger
             Parsers.VrChat(vrcLog, "2026.12.18 21:27:32 Debug      -  [Behaviour] Avatar is Ready, Initializing");
             Parsers.VrChat(vrcLog, "2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] Download for avatar (Worn:0 Dist:8.57) (29.6 MB) started 0 seconds and completed 2 seconds after queueing.");
             Expect(o, "VRChat avatars loaded and downloaded", Drain(core), "vrc_avatar_loads", 2, "vrc_avatar_dl_mb", 29.6);
+            Check(o, "VRChat raw copy keeps world changes, drops players and the headset serial",
+                  Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  [Behaviour] Entering Room: Test World")
+                  && !Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  [Behaviour] Switching Someone to avatar Fox")
+                  && !Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  [Behaviour] Initialized PlayerAPI \"Someone\" is remote")
+                  && !Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  <b>[SteamVR]</b> Initialized. Connected to x : SERIAL")
+                  && Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] Starting download of Avatar @ 10 MB, 0 still queued."));
+            Parsers.VrChat(vrcLog, "2026.12.18 21:30:00 Debug      -  VRCApplication: HandleApplicationQuit at 241.401");
+            Check(o, "VRChat quit line gives an event", core.DrainEventsForTest().Any(e => e.Contains("\"kind\":\"quit\"")));
 
             // Freeze causes (values of a real GPU freeze: the game's GPU time and the GPU load jump, the encoder and the stream follow)
             var gpuF = Core.FreezeCause(8, 22, 14.85, 60, 0, double.NaN, 133, 16, 135, 100, 38, 149, 9, false);
@@ -782,12 +817,11 @@ namespace VRPerformanceLogger
 
             // metrics rows over several seconds: averages, sums, peaks and the worst frame rate
             var ag = new MetricsAggregator { SampleSec = 3 };
-            DateTime st;
             Dictionary<string, double> agRow = null;
             double[] fps = { 90, 60, 89 };
             for (int i = 0; i < 3; i++)
                 agRow = ag.Add(DateTime.Now, new Dictionary<string, double> { { "drv_fps", fps[i] }, { "pose_rec", 1 }, { "ping_max", 10 * (i + 1) }, { "throttle", 1 << i },
-                                                                              { "vr_reproj", 2 }, { "vr_app_gpu_ms_max", i } }, out st);
+                                                                              { "vr_reproj", 2 }, { "vr_app_gpu_ms_max", i } });
             Expect(o, "3 s metrics row", agRow ?? new Dictionary<string, double>(), "drv_fps", 79.667, "drv_fps_min", 60, "ping_max", 30, "pose_rec", 3, "span_s", 3, "throttle", 7,
                    "vr_reproj", 6, "vr_app_gpu_ms_max", 2);
             Check(o, "exit code 0xC0000409 is a crash", ExitCodes.IsCrash(0xC0000409));

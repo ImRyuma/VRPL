@@ -41,8 +41,14 @@ namespace VRPerformanceLogger
         public static string NameOf(string lang)
         {
             string v;
-            return Read(lang).TryGetValue("language.name", out v) ? v : lang;
+            lock (names)
+            {
+                if (!names.TryGetValue(lang, out v)) names[lang] = v = Read(lang).TryGetValue("language.name", out v) ? v : lang;   // one file read per language
+                return v;
+            }
         }
+
+        static readonly Dictionary<string, string> names = new Dictionary<string, string>();
 
         static Dictionary<string, string> Read(string lang)
         {

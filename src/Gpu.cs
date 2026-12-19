@@ -208,9 +208,10 @@ namespace VRPerformanceLogger
 
         /// <summary>
         /// Adds the main adapter's values that are not in the row yet. gpuByPid, when not null and empty, gets
-        /// pid -> {3D %, encoder %} from the counters (what NVML gives on NVIDIA).
+        /// pid -> {3D %, encoder %} from the counters (what NVML gives on NVIDIA). counters: false skips the performance
+        /// counters (about 6 ms of CPU a read) when NVML already measures the load.
         /// </summary>
-        public void Sample(Dictionary<string, double> row, Dictionary<int, double[]> gpuByPid)
+        public void Sample(Dictionary<string, double> row, Dictionary<int, double[]> gpuByPid, bool counters)
         {
             var main = Main;
             if (main == null) return;
@@ -234,7 +235,7 @@ namespace VRPerformanceLogger
                 if (Query(hMain, Q_NODEPERFDATA, ref nd) && nd.Frequency > 0) Put(row, "gpu_clk", nd.Frequency / 1e6);
                 else nodeOk = false;
             }
-            if (countersOk) SampleCounters(main, row, gpuByPid);
+            if (countersOk && counters) SampleCounters(main, row, gpuByPid);
         }
 
         static double VendorCode(string v)
@@ -321,8 +322,6 @@ namespace VRPerformanceLogger
             int j = name.IndexOf('_', i);
             return j < 0 ? name.Substring(i) : name.Substring(i, j - i);
         }
-
-        public static string PartForTest(string name, string key) { return Part(name, key); }
     }
 
     /// <summary>Actual CPU clock: base frequency times "% Processor Performance" (turbo shows above 100 %).</summary>

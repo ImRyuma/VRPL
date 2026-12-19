@@ -16,7 +16,6 @@ namespace VRPerformanceLogger
         struct ProcUtil { public uint pid; public ulong timeStamp; public uint smUtil; public uint memUtil; public uint encUtil; public uint decUtil; }
 
         [DllImport(Dll)] static extern int nvmlInit_v2();
-        [DllImport(Dll)] static extern int nvmlShutdown();
         [DllImport(Dll)] static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
         [DllImport(Dll, CharSet = CharSet.Ansi)] static extern int nvmlDeviceGetName(IntPtr d, StringBuilder name, uint length);
         [DllImport(Dll, CharSet = CharSet.Ansi)] static extern int nvmlSystemGetDriverVersion(StringBuilder version, uint length);

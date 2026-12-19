@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 namespace VRPerformanceLogger
 {
@@ -23,8 +24,7 @@ namespace VRPerformanceLogger
         static readonly Dictionary<string, string> Types = new Dictionary<string, string>
         {
             { ".html", "text/html; charset=utf-8" }, { ".js", "text/javascript; charset=utf-8" }, { ".css", "text/css; charset=utf-8" },
-            { ".json", "application/json; charset=utf-8" }, { ".csv", "text/csv; charset=utf-8" }, { ".jsonl", "text/plain; charset=utf-8" },
-            { ".svg", "image/svg+xml" }, { ".png", "image/png" }
+            { ".json", "application/json; charset=utf-8" }, { ".csv", "text/csv; charset=utf-8" }, { ".jsonl", "text/plain; charset=utf-8" }
         };
 
         readonly string dataDir, viewerDir, localesDir;
@@ -109,7 +109,12 @@ namespace VRPerformanceLogger
             {
                 TcpClient c;
                 try { c = l.AcceptTcpClient(); }
-                catch { break; }
+                catch
+                {
+                    if (listener != l) break;   // stopped
+                    Thread.Sleep(100);           // one failed connection must not end the server
+                    continue;
+                }
                 ThreadPool.QueueUserWorkItem(_ => Serve(c));
                 l = listener;
             }
@@ -174,16 +179,11 @@ namespace VRPerformanceLogger
             if (parts.Length == 5 && parts[2] == "session" && SessionId.IsMatch(parts[3]))
             {
                 string dir = SessionStore.DirOf(dataDir, parts[3]);
+                if (dir == null) { Send(s, 404, "text/plain", Encoding.UTF8.GetBytes("not found")); return; }   // a date that does not exist
                 long from = 0;
                 string f;
                 if (args.TryGetValue("from", out f)) long.TryParse(f, out from);
-                switch (parts[4])
-                {
-                    case "metrics.csv": case "events.jsonl": case "session.json":
-                        Tail(s, Path.Combine(dir, parts[4]), from); return;
-                    case "incidents":
-                        SendJson(s, Incidents(dir)); return;
-                }
+                if (parts[4] == "metrics.csv" || parts[4] == "events.jsonl") { Tail(s, Path.Combine(dir, parts[4]), from); return; }
             }
             Send(s, 404, "text/plain", Encoding.UTF8.GetBytes("not found"));
         }
@@ -211,10 +211,8 @@ namespace VRPerformanceLogger
                 int got = 0;
                 while (got < data.Length) { int n = fs.Read(data, got, data.Length - got); if (n <= 0) break; got += n; }
                 int end = got;
-                if (Path.GetExtension(file) != ".json") { while (end > 0 && data[end - 1] != (byte)'\n') end--; }
-                var body = new byte[end];
-                Buffer.BlockCopy(data, 0, body, 0, end);
-                Send(s, 200, Types[Path.GetExtension(file)], body, "X-Next-Offset: " + (from + end));
+                while (end > 0 && data[end - 1] != (byte)'\n') end--;
+                Send(s, 200, Types[Path.GetExtension(file)], data, "X-Next-Offset: " + (from + end), end);
             }
         }
 
@@ -232,8 +230,10 @@ namespace VRPerformanceLogger
                 {
                     string sj = Path.Combine(d, "session.json");
                     if (File.Exists(sj)) summary = File.ReadAllText(sj, Encoding.UTF8).Trim();
+                    // Cut short (power loss) or read while it is rewritten: one bad file must not break the whole list.
+                    if (summary != "null") new JavaScriptSerializer().DeserializeObject(summary);
                 }
-                catch { }
+                catch { summary = "null"; }
                 // Without a recording in this process (standalone viewer), a session is live if it is still being written.
                 bool live = current != null
                     ? string.Equals(Path.GetFullPath(current), Path.GetFullPath(d), StringComparison.OrdinalIgnoreCase)
@@ -249,36 +249,24 @@ namespace VRPerformanceLogger
             catch { return false; }
         }
 
-        static string Incidents(string sessionDir)
-        {
-            string root = Path.Combine(sessionDir, "incidents");
-            var items = new List<string>();
-            if (Directory.Exists(root))
-                foreach (string d in Directory.GetDirectories(root).OrderBy(x => x, StringComparer.Ordinal))
-                {
-                    string info = Path.Combine(d, "info.json");
-                    string body = File.Exists(info) ? File.ReadAllText(info, Encoding.UTF8).Trim() : "null";
-                    items.Add(Json.Obj("dir", Path.GetFileName(d), "info", new JsonRaw(body.Length > 0 ? body : "null")));
-                }
-            return "[" + string.Join(",", items) + "]";
-        }
 
         static void SendJson(NetworkStream s, string json) { Send(s, 200, Types[".json"], Encoding.UTF8.GetBytes(json)); }
 
-        static void Send(NetworkStream s, int code, string type, byte[] body, string extraHeader = null)
+        static void Send(NetworkStream s, int code, string type, byte[] body, string extraHeader = null, int count = -1)
         {
+            if (count < 0) count = body.Length;
             string status = code == 200 ? "OK" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 405 ? "Method Not Allowed" : "Bad Request";
             var sb = new StringBuilder();
             sb.Append("HTTP/1.1 ").Append(code).Append(' ').Append(status).Append("\r\n");
             sb.Append("Content-Type: ").Append(type).Append("\r\n");
-            sb.Append("Content-Length: ").Append(body.Length).Append("\r\n");
+            sb.Append("Content-Length: ").Append(count).Append("\r\n");
             sb.Append("Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
             sb.Append("Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:\r\n");
             if (extraHeader != null) sb.Append(extraHeader).Append("\r\n");
             sb.Append("Connection: close\r\n\r\n");
             byte[] head = Encoding.ASCII.GetBytes(sb.ToString());
             s.Write(head, 0, head.Length);
-            s.Write(body, 0, body.Length);
+            s.Write(body, 0, count);
             s.Flush();
         }
     }

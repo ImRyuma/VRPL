@@ -21,7 +21,7 @@ namespace VRPerformanceLogger
     {
         const string SystemVersion = "IVRSystem_026", CompositorVersion = "IVRCompositor_029";
         const int AppBackground = 3;
-        const int FrameTimingSize = 192, CumulativeSize = 112, EventSize = 64, MaxFrames = 128;
+        const int FrameTimingSize = 192, CumulativeSize = 112, EventSize = 64, MaxFrames = 256;   // 144 Hz with a late tick still fits
         const int VREvent_Quit = 700;
         // IVRSystem_026 function table
         const int SysGetFloatProp = 23, SysGetStringProp = 28, SysPollNextEvent = 30, SysAcknowledgeQuitExiting = 47;
@@ -191,6 +191,8 @@ namespace VRPerformanceLogger
                 }
                 Marshal.WriteInt32(frames, 0, FrameTimingSize);
                 uint n = getFrameTimings(frames, MaxFrames);
+                // The compositor restarted (its frame numbers start again): read from here on, as on the first read.
+                if (n > 0 && lastFrameIndex != 0 && (uint)Marshal.ReadInt32(frames + (int)(n - 1) * FrameTimingSize, 4) < lastFrameIndex) lastFrameIndex = 0;
                 int count = 0, dropped = 0, mis = 0, reproj = 0, motion = 0, appFrames = 0;
                 double appGpu = 0, appGpuMax = double.NaN, cmpGpu = 0, cmpCpu = 0, interval = 0;
                 uint newest = lastFrameIndex;
@@ -241,6 +243,12 @@ namespace VRPerformanceLogger
                 if (pid != 0 && pid == lastPid && submits >= lastSubmits) row["vr_app_fps"] = submits - lastSubmits;
                 lastPid = pid;
                 lastSubmits = submits;
+                if (++fills % 10 == 0)   // the streamer may change the refresh rate during a session
+                {
+                    int err = 0;
+                    float hz = getFloatProp(0, 2002, ref err);   // Prop_DisplayFrequency_Float
+                    if (err == 0 && hz > 0) DisplayHz = Math.Round(hz, 2);
+                }
                 if (!double.IsNaN(DisplayHz)) row["vr_hz"] = DisplayHz;
             }
             catch (Exception ex)
@@ -251,9 +259,13 @@ namespace VRPerformanceLogger
             return true;
         }
 
-        static double Single(IntPtr p, int offset)
+        readonly float[] one = new float[1];
+        long fills;
+
+        double Single(IntPtr p, int offset)
         {
-            return BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(p, offset)), 0);
+            Marshal.Copy(p + offset, one, 0, 1);   // no allocation: about 500 floats a second
+            return one[0];
         }
 
         public void Dispose()

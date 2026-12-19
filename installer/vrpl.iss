@@ -121,7 +121,7 @@ function SetEvent(H: THandle): BOOL; external 'SetEvent@kernel32.dll stdcall';
 function CloseHandle(H: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
 
 { Asks a running logger (any version) to close its session and quit, through its stop event, then waits up to
-  30 s for its instance lock to go. True when no logger runs any more. }
+  30 s for its instance lock, and the lock of standalone viewers, to go. True when none runs any more. }
 function StopLogger(): Boolean;
 var
   H: THandle;
@@ -134,6 +134,7 @@ begin
   end;
   for I := 1 to 60 do begin
     H := OpenMutex(SYNCHRONIZE, False, 'Local\VRPerformanceLogger');
+    if H = 0 then H := OpenMutex(SYNCHRONIZE, False, 'Local\VRPerformanceLogger.Viewer');
     if H = 0 then begin
       Result := True;
       Exit;

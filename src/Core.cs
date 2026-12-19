@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32;
@@ -86,14 +85,14 @@ namespace VRPerformanceLogger
         DateTime lastProcListUtc = DateTime.MinValue, lastRetentionUtc = DateTime.MinValue;
         long ticks;
         bool firstTick = true;
-        double prevFps = double.NaN, lastFps = double.NaN, lastPing = double.NaN;
+        double prevFps = double.NaN;
+        DateTime noSessionBeforeUtc = DateTime.MinValue;
         volatile IPAddress headsetIp;
 
-        public volatile string Status = "starting";
         public volatile string CurrentSessionDir;
         public volatile bool StopRequested;
         public DateTime LastIncidentLocal = DateTime.MinValue;
-        /// <summary>The last second's values while recording (a copy, for the window's live tiles), else null.</summary>
+        /// <summary>The last second's values while recording (never changed once published; the window's tiles), else null.</summary>
         public volatile Dictionary<string, double> LastRow;
         /// <summary>The last freeze alert of this run: when, and its message (cause first).</summary>
         public volatile string LastFreezeText;
@@ -108,7 +107,6 @@ namespace VRPerformanceLogger
             procs = new ProcessWatcher(this, cfg.Watch);
             settings = new SettingsWatcher(this);
             evw = new EventWatchers(this);
-            // With "auto" any streamer may show up, so every streamer's crash folder is watched.
             // Every streamer's crash folder is watched: "auto" may pick any of them, and the window can change the setting.
             dumps = new DumpWatcher(this, streamers.SelectMany(x => x.CrashFolders));
             if (cfg.Adb != "off") adb = new AdbCollector(this, cfg.AdbPath, cfg.AdbWifi);
@@ -142,8 +140,6 @@ namespace VRPerformanceLogger
         public OpenVrBaseline OpenVr { get { return openvr; } }
         /// <summary>The session being recorded, or null (read by the window).</summary>
         public Session CurrentSession { get { return session; } }
-        /// <summary>Last measured ping to the headset in ms, NaN when unknown.</summary>
-        public double LastPing { get { return lastPing; } }
         /// <summary>Seconds per metrics row in use (config, window or NewLink).</summary>
         public int SampleSecNow { get { return agg.SampleSec; } }
 
@@ -152,7 +148,6 @@ namespace VRPerformanceLogger
         {
             Post(() =>
             {
-                if (Cfg.Streamer == id) return;
                 Cfg.Streamer = id;
                 lastStreamerCheckUtc = DateTime.MinValue;
                 if (id != "auto") SelectStreamer(StreamerRegistry.Choose(id, streamers, null, null), "window");
@@ -180,11 +175,14 @@ namespace VRPerformanceLogger
                 foreach (var f in old.SettingsFiles) settings.Remove(f.Key);
             }
             streamer = next;
+            // What the old streamer reported (battery, encoder settings...) must not fill the new one's rows.
+            if (old != null) lock (state) foreach (var k in state.Keys.Where(k => !k.StartsWith("vrc_", StringComparison.Ordinal)).ToList()) state.Remove(k);
             try { next.Attach(this); } catch (Exception ex) { Log.Error("streamer attach failed: " + next.Id, ex); }
             foreach (var f in next.SettingsFiles) settings.Add(f.Key, f.Value);
             settings.Check();
             foreach (var l in next.Logs)
             {
+                l.SkipToEnd();   // what it wrote while not followed is not "now"
                 Sources.Add(l);
                 if (session != null) l.Raw = session.RawWriter(l.Id);
             }
@@ -231,8 +229,7 @@ namespace VRPerformanceLogger
             if (s == null) return;
             try
             {
-                string patched;
-                s.StaticJson = CollectStatic(s.MidSession, out patched);
+                s.StaticJson = CollectStatic(s.MidSession);
                 s.WriteSessionJson(null, null);
             }
             catch (Exception ex) { Log.ErrorOnce("static", "session.json refresh failed", ex); }
@@ -306,6 +303,7 @@ namespace VRPerformanceLogger
             lock (tickLock)
             {
                 if (stopping) return;
+                if (stopSignal != null && stopSignal.WaitOne(0)) StopRequested = true;   // first: a failing write below must not hide it
                 DateTime now = DateTime.Now, utc = DateTime.UtcNow;
                 double dt = lastTickUtc == DateTime.MinValue ? 1.0 : (utc - lastTickUtc).TotalSeconds;
                 lastTickUtc = utc;
@@ -356,7 +354,7 @@ namespace VRPerformanceLogger
                 {
                     vrGoneSinceUtc = DateTime.MinValue;
                     sessionByRuntime = xr;
-                    if (session == null) StartSession(now, firstTick, snap);
+                    if (session == null && utc >= noSessionBeforeUtc) StartSession(now, firstTick, snap);
                 }
                 else if (session != null)
                 {
@@ -374,7 +372,8 @@ namespace VRPerformanceLogger
                     try { s.Poll(); } catch (Exception ex) { Log.ErrorOnce("poll:" + s.Id, "log poll failed: " + s.Id, ex); }
                 }
                 string hl;
-                while (hmdRaw.TryDequeue(out hl)) if (session != null) session.RawWriter("hmd").WriteLine(hl);
+                try { while (hmdRaw.TryDequeue(out hl)) if (session != null) session.RawWriter("hmd").WriteLine(hl); }
+                catch (Exception ex) { Log.ErrorOnce("hmdraw", "headset log write failed", ex); while (hmdRaw.TryDequeue(out hl)) { } }
 
                 if (ticks % 2 == 0) settings.Check();
 
@@ -382,41 +381,8 @@ namespace VRPerformanceLogger
                 Acc.DrainInto(row);   // always drained, so counters do not pile up between sessions
                 if (session != null)
                 {
-                    var gpuByPid = nvml.ProcessUtil();
-                    sys.Sample(snap, dt, row, gpuByPid);
-                    if (sys.OtherEncoders.Length > 0)
-                        Emit("detector", "encoder_shared", "warning", "other programs use the GPU video encoder: " + string.Join(", ", sys.OtherEncoders),
-                             null, 1, null, "processes", sys.OtherEncoders);
-                    nvml.Sample(row);
-                    net.Sample(row, dt);
-                    pinger.Drain(row);
-                    lock (state) foreach (var kv in state) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
-                    lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 12 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
-                    try { streamer.Fill(row, utc); } catch (Exception ex) { Log.ErrorOnce("streamer.fill", "streamer values failed", ex); }
-                    if (!openvr.Fill(row))
-                        Emit("openvr", "quit", "info", "SteamVR asked its applications to quit: frame timing closed", null, 10, null);
-                    EncoderConfigEvent(row);
-                    // The streamer tells whether pictures go to the headset; without that, frames SteamVR's compositor shows.
-                    bool? said = null;
-                    try { said = streamer.IsStreaming(row); } catch (Exception ex) { Log.ErrorOnce("streamer.streaming", "streamer state failed", ex); }
-                    double shownByCompositor;
-                    row["streaming"] = (said ?? (row.TryGetValue("vr_fps", out shownByCompositor) && shownByCompositor > 0)) ? 1 : 0;
-                    row["span_s"] = 1;
-                    string line = Columns.Line(now, row);
-                    session.Observe(row);
-                    Ring(metricRing, line, 180);   // incidents keep the 1 s detail whatever sample_sec is
-                    DateTime rowStart;
-                    WriteAggregated(session, agg.Add(now, row, out rowStart));
-                    Detect(row);
-                    LastRow = new Dictionary<string, double>(row);
-                    if ((utc - lastProcListUtc).TotalMinutes >= 5)
-                    {
-                        lastProcListUtc = utc;
-                        session.WriteSnapshot("processes_" + now.ToString("HHmmss") + ".txt", ProcessList(snap));
-                    }
-                    double v;
-                    lastFps = row.TryGetValue("drv_fps", out v) || row.TryGetValue("vr_fps", out v) ? v : lastFps;
-                    lastPing = row.TryGetValue("ping_avg", out v) ? v : double.NaN;
+                    try { Record(row, snap, now, utc, dt); }
+                    catch (Exception ex) { Log.ErrorOnce("record", "recording this second failed", ex); }
                 }
                 else
                 {
@@ -433,8 +399,47 @@ namespace VRPerformanceLogger
                     try { Retention.Run(DataDir, Cfg.RetentionDays, Cfg.MaxTotalMB, session != null ? session.Dir : null); }
                     catch (Exception ex) { Log.ErrorOnce("retention", "retention failed", ex); }
                 }
-                if (stopSignal != null && stopSignal.WaitOne(0)) StopRequested = true;
-                UpdateStatus(now);
+            }
+        }
+
+        /// <summary>One second of a session: every sampler into the row, then metrics.csv, the statistics and the detectors.</summary>
+        void Record(Dictionary<string, double> row, List<ProcInfo> snap, DateTime now, DateTime utc, double dt)
+        {
+            var gpuByPid = nvml.ProcessUtil();
+            if (gpu != null) gpu.Sample(row, gpuByPid, !nvml.Ok);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
+            if (cpuClock != null) cpuClock.Sample(row);
+            sys.Sample(snap, dt, row, gpuByPid);
+            if (sys.OtherEncoders.Length > 0)
+                Emit("detector", "encoder_shared", "warning", "other programs use the GPU video encoder: " + string.Join(", ", sys.OtherEncoders),
+                     null, 1, null, "processes", sys.OtherEncoders);
+            nvml.Sample(row);
+            net.Sample(row, dt);
+            pinger.Drain(row);
+            lock (state) foreach (var kv in state) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
+            lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 12 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
+            try { streamer.Fill(row, utc); } catch (Exception ex) { Log.ErrorOnce("streamer.fill", "streamer values failed", ex); }
+            if (!openvr.Fill(row))
+            {
+                Emit("openvr", "quit", "info", "SteamVR asked its applications to quit: frame timing closed", null, 10, null);
+                vrSinceUtc = utc.AddSeconds(60);   // no reconnecting to a SteamVR that is shutting down (reset once vrserver is gone)
+            }
+            EncoderConfigEvent(row);
+            // The streamer tells whether pictures go to the headset; without that, frames SteamVR's compositor shows.
+            bool? said = null;
+            try { said = streamer.IsStreaming(row); } catch (Exception ex) { Log.ErrorOnce("streamer.streaming", "streamer state failed", ex); }
+            double shownByCompositor;
+            row["streaming"] = (said ?? (row.TryGetValue("vr_fps", out shownByCompositor) && shownByCompositor > 0)) ? 1 : 0;
+            row["span_s"] = 1;
+            string line = Columns.Line(now, row);
+            session.Observe(row);
+            Ring(metricRing, line, 180);   // incidents keep the 1 s detail whatever sample_sec is
+            WriteAggregated(session, agg.Add(now, row));
+            Detect(row);
+            LastRow = row;
+            if ((utc - lastProcListUtc).TotalMinutes >= 5)
+            {
+                lastProcListUtc = utc;
+                session.WriteSnapshot("processes_" + now.ToString("HHmmss", Fmt.Inv) + ".txt", ProcessList(snap));
             }
         }
 
@@ -447,22 +452,14 @@ namespace VRPerformanceLogger
             s.WriteMetricsLine(Columns.Line(agg.LastStart.AddSeconds(Math.Max(0, span - 1) / 2.0), row));
         }
 
-        void UpdateStatus(DateTime now)
-        {
-            if (session == null) { Status = "idle, waiting for SteamVR"; return; }
-            var sb = new StringBuilder("recording " + (int)(now - session.Start).TotalMinutes + " min");
-            if (streamer != null && streamer.Id != "none") sb.Append(", " + streamer.Name);
-            if (!double.IsNaN(lastPing)) sb.Append(", ping " + Fmt.Num(Math.Round(lastPing)) + " ms");
-            Status = sb.ToString();
-        }
-
         // ------------------------------------------------------------------ sessions
 
         void StartSession(DateTime now, bool mid, List<ProcInfo> snap)
         {
+            Session s = null;
             try
             {
-                var s = new Session(DataDir, now, mid) { StreamerId = streamer != null ? streamer.Id : "" };
+                s = new Session(DataDir, now, mid) { StreamerId = streamer != null ? streamer.Id : "" };
                 agg.Reset();
                 settings.Check();
                 s.SteamAtStart = settings.Current("steamvr");
@@ -471,9 +468,7 @@ namespace VRPerformanceLogger
                     foreach (var f in streamer.SettingsFiles) s.WriteSnapshot(f.Key + "_settings.json", settings.RawText(f.Key));
                 s.WriteSnapshot("processes_start.txt", ProcessList(snap));
                 UpdateHeadset();
-                string patched;
-                s.StaticJson = CollectStatic(mid, out patched);
-                s.PatchedFlag = patched;
+                s.StaticJson = CollectStatic(mid);
                 s.WriteSessionJson(null, null);
                 foreach (var src in Sources)
                 {
@@ -500,6 +495,7 @@ namespace VRPerformanceLogger
                 catch (Exception ex) { Log.ErrorOnce("streamer.start", "streamer session start failed", ex); }
                 net.Reset();
                 usual.Clear();
+                encoderConfig = null;   // every session tells its encoder settings
                 prevFps = double.NaN;
                 pinger.Enabled = true;
                 if (adb != null) adb.Active = true;
@@ -511,9 +507,12 @@ namespace VRPerformanceLogger
             catch (Exception ex)
             {
                 Log.Error("session start failed", ex);
+                foreach (var src in Sources) src.Raw = null;
                 session = null;
                 LastRow = null;
                 CurrentSessionDir = null;
+                if (s != null) s.Abandon();
+                noSessionBeforeUtc = DateTime.UtcNow.AddSeconds(30);   // a full disk: not one empty session folder per second
             }
         }
 
@@ -532,7 +531,8 @@ namespace VRPerformanceLogger
                 s.StreamerId = streamer.Id;
                 try { streamer.IndexCells(s.SteamAtStart, s.StreamerCells); } catch (Exception ex) { Log.ErrorOnce("streamer.index", "streamer settings failed", ex); }
             }
-            try { string p; s.StaticJson = CollectStatic(s.MidSession, out p); } catch { }
+            try { s.StaticJson = CollectStatic(s.MidSession); } catch { }
+            metricRing.Clear();   // an incident between sessions must not show this session's seconds
             session = null;
             LastRow = null;
             CurrentSessionDir = null;
@@ -560,7 +560,7 @@ namespace VRPerformanceLogger
             while (eventQueue.TryDequeue(out e))
             {
                 Ring(eventRing, e, 200);
-                if (session != null) session.WriteEvent(e);
+                if (session != null) { try { session.WriteEvent(e); } catch (Exception ex) { Log.ErrorOnce("events", "events.jsonl write failed", ex); } }
                 else (background ?? (background = new List<string>())).Add(e);
             }
             if (background == null) return;
@@ -568,7 +568,7 @@ namespace VRPerformanceLogger
             {
                 string dir = Path.Combine(DataDir, "background");
                 Directory.CreateDirectory(dir);
-                File.AppendAllLines(Path.Combine(dir, "events_" + DateTime.Now.ToString("yyyyMMdd") + ".jsonl"), background, new UTF8Encoding(false));
+                File.AppendAllLines(Path.Combine(dir, "events_" + DateTime.Now.ToString("yyyyMMdd", Fmt.Inv) + ".jsonl"), background, new UTF8Encoding(false));
             }
             catch (Exception ex) { Log.ErrorOnce("bg", "background events write failed", ex); }
         }
@@ -585,6 +585,7 @@ namespace VRPerformanceLogger
 
         void RunPending(DateTime utc)
         {
+            if (pending.Count == 0) return;
             var due = pending.Where(p => p.DueUtc <= utc).ToList();
             foreach (var p in due)
             {
@@ -624,7 +625,7 @@ namespace VRPerformanceLogger
         public void OnWorld(string world)
         {
             var s = session;
-            if (s != null && (s.Worlds.Count == 0 || s.Worlds[s.Worlds.Count - 1] != world)) s.Worlds.Add(world);
+            if (s != null && s.LastWorld != world) { s.Worlds.Add(world); s.LastWorld = world; }
         }
 
         public void OnHmdLine(string line)
@@ -844,12 +845,12 @@ namespace VRPerformanceLogger
 
         public void QueueIncident(string kind, string detail, int delaySec)
         {
-            DateTime now = DateTime.Now;
+            DateTime now = DateTime.Now, utc = DateTime.UtcNow;   // UTC for the gap: no hour blocked when the clocks go back
             int gap = kind == "user_mark" ? 10 : 120;
             DateTime last;
-            if (lastIncident.TryGetValue(kind, out last) && (now - last).TotalSeconds < gap) return;
+            if (lastIncident.TryGetValue(kind, out last) && (utc - last).TotalSeconds < gap) return;
             if (session != null && session.Incidents >= 40 && kind != "user_mark") return;
-            lastIncident[kind] = now;
+            lastIncident[kind] = utc;
             After(delaySec, () => CaptureIncident(kind, detail, now));
         }
 
@@ -859,7 +860,7 @@ namespace VRPerformanceLogger
             {
                 DateTime now = DateTime.Now;
                 string baseDir = session != null ? Path.Combine(session.Dir, "incidents") : Path.Combine(DataDir, "background", "incidents");
-                string dir = Path.Combine(baseDir, trigger.ToString("yyyyMMdd_HHmmss") + "_" + Fmt.SafeName(kind));
+                string dir = Path.Combine(baseDir, trigger.ToString("yyyyMMdd_HHmmss", Fmt.Inv) + "_" + Fmt.SafeName(kind));
                 Directory.CreateDirectory(Path.Combine(dir, "logs"));
                 FlushEvents();
                 var utf8 = new UTF8Encoding(false);
@@ -926,9 +927,8 @@ namespace VRPerformanceLogger
             try { File.WriteAllText(StateFile, "headset_ip=" + ip + "\n"); } catch { }
         }
 
-        string CollectStatic(bool mid, out string patched)
+        string CollectStatic(bool mid)
         {
-            patched = "";
             var o = new List<object>();
             try
             {
@@ -962,7 +962,6 @@ namespace VRPerformanceLogger
                     "nic", net.NicName, "nic_description", net.NicDescription, "nic_link_mbps", net.LinkMbps,
                     "hags_HwSchMode", hags, "game_mode", gameMode, "power_scheme", SchemeName(scheme))));
 
-                patched = "";
                 var st = streamer;
                 var steamSettings = settings.Current("steamvr");
                 string extra = null, summary = null;
@@ -1017,17 +1016,6 @@ namespace VRPerformanceLogger
         static string FirstLine(string path)
         {
             try { return File.Exists(path) ? (File.ReadLines(path).FirstOrDefault() ?? "").Trim() : null; }
-            catch { return null; }
-        }
-
-        static string Sha256(string path)
-        {
-            try
-            {
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var sha = SHA256.Create())
-                    return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
-            }
             catch { return null; }
         }
 

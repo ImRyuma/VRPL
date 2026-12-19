@@ -60,6 +60,7 @@
   let selected = store.get("series", DEFAULT_SELECTION).filter((k) => SERIES.some((s) => s.key === k));
   let focusKey = selected[0] || "drv_fps";
   let view = null;              // [t0, t1] in ms
+  let loadGen = 0;              // which loadSession call the data belongs to
   let cursorT = null, pinned = false;
   let drag = null;
   const t = (key, vars) => {
@@ -85,6 +86,7 @@
     const lines = text.split("\n");
     let i = 0;
     if (!header.length) {
+      if (!(lines[0] || "").trim()) return;   // nothing on disk yet (the logger writes in blocks): wait for the header
       header = (lines[0] || "").trim().split(",");
       for (const h of header) cols[h] = [];
       i = 1;
@@ -127,25 +129,29 @@
   }
 
   async function loadSession(id) {
+    const gen = ++loadGen;   // a pull still running for the session shown before must not write into this one
     clearInterval(liveTimer);
     session = sessions.find((s) => s.id === id);
     times = []; cols = {}; header = []; events = []; rowStep = 1000; metricsOffset = 0; eventsOffset = 0;
     cursorT = null; pinned = false; view = null;
     setStatus(t("viewer.loading"));
-    await pull();
+    await pull(gen);
+    if (gen !== loadGen) return;
     refreshAvailability();
     const live = !!session.live;
     $("live").hidden = !live;
     $("followWrap").hidden = !live;
     renderSummary();
-    if (times.length) { view = [times[0], times[times.length - 1]]; cursorT = times[times.length - 1]; }
+    if (times.length) { setView(times[0], times[times.length - 1]); cursorT = times[times.length - 1]; }
     setStatus(times.length ? t("viewer.rows", { n: times.length.toLocaleString() }) : t("viewer.nodata"));
     draw();
     if (live) liveTimer = setInterval(async () => {
       const last = times[times.length - 1];
       const atEnd = view && last && view[1] >= last - 1500;
-      try { await pull(); } catch (_) { return; }
+      try { await pull(gen); } catch (_) { return; }
+      if (gen !== loadGen) return;
       refreshAvailability();
+      if (!view && times.length) { setView(times[0], times[times.length - 1]); cursorT = times[times.length - 1]; }
       if ($("follow").checked && atEnd && view && times.length) {
         const span = view[1] - view[0];
         view = [times[times.length - 1] - span, times[times.length - 1]];
@@ -156,15 +162,37 @@
     }, 5000);
   }
 
-  async function pull() {
+  async function pull(gen) {
     const m = await get(`/api/session/${session.id}/metrics.csv?from=${metricsOffset}`, { raw: true });
+    const csv = await m.text();
+    if (gen !== loadGen) return;
     metricsOffset = Number(m.headers.get("X-Next-Offset")) || metricsOffset;
-    appendCsv(await m.text());
+    appendCsv(csv);
     try {
       const e = await get(`/api/session/${session.id}/events.jsonl?from=${eventsOffset}`, { raw: true });
+      const lines = await e.text();
+      if (gen !== loadGen) return;
       eventsOffset = Number(e.headers.get("X-Next-Offset")) || eventsOffset;
-      appendEvents(await e.text());
+      appendEvents(lines);
     } catch (_) { /* no events yet */ }
+  }
+
+  // New sessions appear, and a session that ended stops being followed, without reloading the page.
+  async function refreshSessionList() {
+    let list;
+    try { list = await get("/api/sessions"); } catch (_) { setStatus(t("viewer.offline")); return; }
+    const sel = $("session"), cur = sel.value;
+    sessions = list;
+    sel.innerHTML = sessions.map((s) => `<option value="${s.id}">${esc(sessionLabel(s))}</option>`).join("");
+    sel.value = cur;
+    const s = sessions.find((x) => x.id === cur);
+    if (s && session && session.id === s.id && session.live && !s.live) {
+      session = s;
+      clearInterval(liveTimer);
+      $("live").hidden = true;
+      $("followWrap").hidden = true;
+      renderSummary();
+    }
   }
 
   // ---------------------------------------------------------------- UI building
@@ -315,9 +343,19 @@
     return tm - times[i - 1] <= times[i] - tm ? i - 1 : i;
   }
 
-  // Automatic scale: 1st-99th percentile of the visible values, so a single spike does not flatten the curve.
+  // Scales are worked out once per view: the mouse moving over the chart redraws it many times a second.
+  let scaleMemo = { tag: "", map: new Map() };
   function scaleFor(s) {
     if (s.range) return s.range;
+    const tag = view[0] + "|" + view[1] + "|" + times.length;
+    if (scaleMemo.tag !== tag) scaleMemo = { tag, map: new Map() };
+    let r = scaleMemo.map.get(s.key);
+    if (!r) { r = computeScale(s); scaleMemo.map.set(s.key, r); }
+    return r;
+  }
+
+  // Automatic scale: 1st-99th percentile of the visible values, so a single spike does not flatten the curve.
+  function computeScale(s) {
     const v = cols[s.key] || [];
     const i0 = lowerBound(view[0]), i1 = lowerBound(view[1]);
     const step = Math.max(1, Math.floor((i1 - i0) / 4000));
@@ -639,7 +677,7 @@
     sel.innerHTML = sessions.map((s) => `<option value="${s.id}">${esc(sessionLabel(s))}</option>`).join("");
     sel.addEventListener("change", () => loadSession(sel.value).catch((e) => setStatus(t("viewer.error", { msg: e.message }))));
     if (!sessions.length) { setStatus(t("viewer.nosession")); draw(); return; }
-    setInterval(() => get("/api/ping").catch(() => setStatus(t("viewer.offline"))), 60000);
+    setInterval(refreshSessionList, 60000);   // also keeps the server alive while the page is open
     const want = sessions.find((s) => s.id === params.get("s"));
     sel.value = (want || sessions[0]).id;
     await loadSession(sel.value).catch((e) => setStatus(t("viewer.error", { msg: e.message })));

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace VRPerformanceLogger
@@ -23,7 +24,8 @@ namespace VRPerformanceLogger
         // 2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] Download for avatar (Worn:0 Dist:8.57) (29.6 MB) started 0 seconds and completed 2 seconds after queueing.
         static readonly Regex AvatarDlRx = new Regex(@"\[AssetBundleDownloadManager\] Download for avatar \(.*?\) \((?<mb>[0-9.]+) MB\)", O);
         static readonly Regex JoinRx = new Regex(@"\[Behaviour\] Joining (?<w>wrld_[0-9a-fA-F-]+)", O);
-        static readonly Regex QuitRx = new Regex(@"(?i)OnApplicationQuit|VRChat is quitting|Application\.Quit", O);
+        // 2026.11.21 06:12:03 Debug      -  VRCApplication: HandleApplicationQuit at 241.401
+        static readonly Regex QuitRx = new Regex(@"(?i)ApplicationQuit|VRChat is quitting", O);
 
         static readonly Regex LogcatLvlRx = new Regex(@"^\S+ \S+\s+\d+\s+\d+ (?<lvl>[VDIWEF]) (?<tag>[^:]+?)\s*: (?<msg>.*)$", O);
 
@@ -127,10 +129,16 @@ namespace VRPerformanceLogger
             return msg.Contains("usr_") || msg.Contains("OnPlayer") || msg.Contains("displayName") || msg.Contains("player ");
         }
 
-        /// <summary>Keeps other players' names and IDs out of the raw copy.</summary>
+        // [Behaviour] lines are mostly about other players (joins, avatars by wearer, names): only these stay.
+        static readonly string[] BehaviourKept = { "] Entering Room: ", "] Joining wrld_", "] Joining or Creating Room", "] OnLeftRoom", "] Finished entering world" };
+
+        /// <summary>Keeps other players' names and IDs, and the headset serial, out of the raw copy.</summary>
         public static bool VrChatRaw(string line)
         {
-            return !(HasPlayerData(line) || line.Contains("Initialized player") || line.Contains("Restored player") || line.Contains("Configuring remote"));
+            if (HasPlayerData(line) || line.Contains("[SteamVR]</b> Initialized")) return false;
+            if (line.Contains("[Behaviour] ")) return BehaviourKept.Any(line.Contains);
+            return !(line.Contains("Initialized player") || line.Contains("Restored player") || line.Contains("Configuring remote")
+                     || line.Contains("Loading avatar for ") || line.Contains("Waiting for Properties for "));
         }
 
         // ---------------------------------------------------------------- Headset logcat over adb

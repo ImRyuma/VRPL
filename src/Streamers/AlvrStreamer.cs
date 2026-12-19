@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace VRPerformanceLogger
@@ -26,7 +27,7 @@ namespace VRPerformanceLogger
         Thread thread;
         volatile bool attached;
         volatile int port = 8082;
-        DateTime lastGraphUtc = DateTime.MinValue, lastSummaryUtc = DateTime.MinValue, lastStatsUtc = DateTime.MinValue;
+        DateTime lastGraphUtc = DateTime.MinValue, lastStatsUtc = DateTime.MinValue;
         double lastServerFps = double.NaN;
         public volatile string Status = "not connected";
 
@@ -52,6 +53,7 @@ namespace VRPerformanceLogger
 
         public override bool? IsStreaming(Dictionary<string, double> row)
         {
+            if (lastStatsUtc == DateTime.MinValue) return null;   // no statistics yet (ALVR not reached): SteamVR's frames decide
             return (DateTime.UtcNow - lastStatsUtc).TotalSeconds < 3 && lastServerFps > 0;
         }
 
@@ -82,13 +84,17 @@ namespace VRPerformanceLogger
                 C.Emit("alvr", "connected", "info", "ALVR events connected on port " + port, null, 10, null);
                 var buf = new byte[1 << 16];
                 var msg = new StringBuilder();
+                Task<WebSocketReceiveResult> r = null;
                 while (attached && ws.State == WebSocketState.Open)
                 {
-                    var r = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+                    // One receive at a time: an idle ALVR keeps the same one pending (a second call would throw and reconnect).
+                    if (r == null) r = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
                     if (!r.Wait(10000)) continue;   // nothing for a while: check "attached" and wait again
-                    if (r.Result.MessageType == WebSocketMessageType.Close) break;
-                    msg.Append(Encoding.UTF8.GetString(buf, 0, r.Result.Count));
-                    if (!r.Result.EndOfMessage) continue;
+                    var res = r.Result;
+                    r = null;
+                    if (res.MessageType == WebSocketMessageType.Close) break;
+                    msg.Append(Encoding.UTF8.GetString(buf, 0, res.Count));
+                    if (!res.EndOfMessage) continue;
                     try { OnMessage(msg.ToString()); }
                     catch (Exception ex) { Log.ErrorOnce("alvrmsg", "ALVR event not understood", ex); }
                     msg.Clear();
@@ -126,7 +132,7 @@ namespace VRPerformanceLogger
                     break;
                 case "StatisticsSummary":
                     if (d == null) return;
-                    lastSummaryUtc = lastStatsUtc = DateTime.UtcNow;
+                    lastStatsUtc = DateTime.UtcNow;
                     double batt = Num(d, "battery_hmd");
                     if (batt > 0) C.SetFresh("hmd_batt", batt);
                     object plugged;

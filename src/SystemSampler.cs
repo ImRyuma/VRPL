@@ -69,13 +69,13 @@ namespace VRPerformanceLogger
             var encBy = new Dictionary<string, double>();
             foreach (var p in snap)
             {
+                string group = StreamerExe != null && string.Equals(p.Name, StreamerExe, StringComparison.OrdinalIgnoreCase) ? "streamer" : GroupOf(p.Name);
+                if (group == null) continue;   // only the few watched programs are followed
                 long k = Key(p);
                 seen.Add(k);
                 long prev;
                 bool had = lastCpu.TryGetValue(k, out prev);
                 lastCpu[k] = p.CpuTime;
-                string group = StreamerExe != null && string.Equals(p.Name, StreamerExe, StringComparison.OrdinalIgnoreCase) ? "streamer" : GroupOf(p.Name);
-                if (group == null) continue;
                 double cpu = had && dtSec > 0 ? 100.0 * (p.CpuTime - prev) / (dtSec * 1e7 * ncpu) : double.NaN;
                 Accum(cpuBy, group, cpu);
                 Accum(memBy, group, p.PrivateBytes / 1048576.0);
@@ -193,7 +193,7 @@ namespace VRPerformanceLogger
                 ulong inO = (ulong)Marshal.ReadInt64(row2, 1208);
                 ulong err = (ulong)Marshal.ReadInt64(row2, 1232) + (ulong)Marshal.ReadInt64(row2, 1240)
                           + (ulong)Marshal.ReadInt64(row2, 1304) + (ulong)Marshal.ReadInt64(row2, 1312);
-                if (have && dt > 0)
+                if (have && dt > 0 && outO >= lastOut && inO >= lastIn && err >= lastErr)   // counters reset with the adapter: skip that second
                 {
                     row["net_tx_mbps"] = (outO - lastOut) * 8.0 / dt / 1e6;
                     row["net_rx_mbps"] = (inO - lastIn) * 8.0 / dt / 1e6;
@@ -214,21 +214,6 @@ namespace VRPerformanceLogger
                 lastUdpOut = uo; lastUdpErr = ue;
             }
             catch (Exception ex) { Log.ErrorOnce("netstat", "TCP/UDP statistics failed", ex); }
-        }
-
-        /// <summary>Raw 32-bit octet counter of the selected adapter (used by the self-test to validate offsets).</summary>
-        public long DotNetTxBytes()
-        {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                try
-                {
-                    var p = nic.GetIPProperties().GetIPv4Properties();
-                    if (p != null && p.Index == ifIndex) return nic.GetIPv4Statistics().BytesSent;
-                }
-                catch { }
-            }
-            return -1;
         }
 
         static long Wrap(long d) { return d < 0 ? d + (1L << 32) : d; }

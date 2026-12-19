@@ -24,19 +24,17 @@ namespace VRPerformanceLogger
         int seconds;
         DateTime first;
 
-        public int Pending { get { return seconds; } }
         /// <summary>First second of the row returned last.</summary>
         public DateTime LastStart;
 
-        /// <summary>Adds one second; returns the finished row (and its start time) when the window is full, else null.</summary>
-        public Dictionary<string, double> Add(DateTime now, Dictionary<string, double> row, out DateTime start)
+        /// <summary>Adds one second; returns the finished row when the window is full (its start in LastStart), else null.</summary>
+        public Dictionary<string, double> Add(DateTime now, Dictionary<string, double> row)
         {
             if (seconds == 0) first = now;
             double fps;
             if (row.TryGetValue("drv_fps", out fps)) Fold("drv_fps_min", fps);
             foreach (var kv in row) Fold(kv.Key, kv.Value);
             seconds++;
-            start = first;
             return seconds >= sampleSec ? Flush() : null;
         }
 

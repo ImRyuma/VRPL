@@ -45,7 +45,7 @@ namespace VRPerformanceLogger
 
     /// <summary>
     /// The logger's window, in NewLink's style: a side bar (Live, Settings, the viewer, the data folder, Quit), the live
-    /// state with the last minute of the main values, the last freeze and the recent sessions. Everything is drawn with
+    /// state with the main values of the last second, the last freeze and the recent sessions. Everything is drawn with
     /// GDI (Ui.cs). Closing it frees it: the logger keeps recording from the notification area, and the window is built
     /// again when it is opened.
     /// </summary>
@@ -78,7 +78,7 @@ namespace VRPerformanceLogger
         DateTime sessionsStamp = DateTime.MinValue;
         string sessionsCurrent, currentMinute;
 
-        static readonly string[] StreamerIds = { "auto", "newlink", "pico", "alvr", "vd", "steamlink", "none" };
+        static readonly string[] StreamerIds = StreamerRegistry.Ids;
 
         public MainWindow(Core core, Config cfg, TrayApp tray)
         {
@@ -119,8 +119,7 @@ namespace VRPerformanceLogger
             float s = DeviceDpi / 96f;
             MinimumSize = new Size((int)(720 * s), (int)(540 * s));
             ClientSize = new Size((int)(860 * s), (int)(620 * s));
-            RefreshState();
-            RefreshSessions(true);
+            ActiveControl = sessions;   // not the Mark button: a stray Space would record a mark
             timer = new Timer { Interval = 1000 };
             timer.Tick += (o, e) => { RefreshState(); RefreshSessions(false); };
             timer.Start();
@@ -308,6 +307,10 @@ namespace VRPerformanceLogger
             dataBtn.Text = core.DataDir;
             var ds = dataBtn.Measure();
             dataBtn.Size = new Size(Math.Min(ds.Width, D(420)), ds.Height);
+            streamerBox.AccessibleName = streamerLbl.Text;
+            sampleBox.AccessibleName = sampleLbl.Text;
+            langBox.AccessibleName = langLbl.Text;
+            autostartBox.AccessibleName = autostartLbl.Text;
             int si = streamerBox.SelectedIndex;
             streamerBox.Items.Clear();
             foreach (string id in StreamerIds) streamerBox.Items.Add(Texts.T("app.streamer." + id));
@@ -409,7 +412,8 @@ namespace VRPerformanceLogger
             var vr = core.OpenVr;
             if (vr != null && vr.Connected) parts.Add(Texts.T("app.detail.steamvr_on"));
             else if (s == null) parts.Add(Texts.T("app.detail.steamvr_off"));
-            if (s != null && s.Worlds.Count > 0) parts.Add(s.Worlds[s.Worlds.Count - 1]);
+            string world = s != null ? s.LastWorld : null;
+            if (world != null) parts.Add(world);
             if (s != null && s.Incidents > 0) parts.Add(Texts.T("app.detail.incidents", "n", s.Incidents));
             string detail = string.Join("  ·  ", parts);
             if (detail != status.Detail || title != status.Title || dot != status.Dot)
@@ -418,7 +422,7 @@ namespace VRPerformanceLogger
                 status.Invalidate();
             }
 
-            // Live values: one point per second while recording.
+            // Live values of the last second while recording.
             var row = core.LastRow;
             if (row == null) { if (shownRow != null) foreach (var t in new[] { fpsTile, gpuTile, encTile, pingTile }) t.Clear(); }
             else if (!ReferenceEquals(row, shownRow))
@@ -456,18 +460,19 @@ namespace VRPerformanceLogger
         {
             string file = Path.Combine(core.DataDir, "sessions.csv");
             DateTime stamp = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue;
-            string cur = core.CurrentSession != null ? core.CurrentSession.Id : null;
+            var cs = core.CurrentSession;   // once: the core thread may end it meanwhile
+            string cur = cs != null ? cs.Id : null;
             if (!force && stamp == sessionsStamp && cur == sessionsCurrent)
             {
                 // The session being recorded is the first row; its duration changes once a minute.
-                string minute = core.CurrentSession != null ? ((int)(DateTime.Now - core.CurrentSession.Start).TotalMinutes).ToString() : null;
+                string minute = cs != null ? ((int)(DateTime.Now - cs.Start).TotalMinutes).ToString() : null;
                 if (minute != currentMinute && sessions.Items.Count > 0) { currentMinute = minute; sessions.Invalidate(sessions.GetItemRectangle(0)); }
                 return;
             }
             sessionsStamp = stamp;
             sessionsCurrent = cur;
             var rows = new List<SessionRow>();
-            if (core.CurrentSession != null) rows.Add(new SessionRow { Id = core.CurrentSession.Id, Current = true });
+            if (cs != null) rows.Add(new SessionRow { Id = cs.Id, Current = true });
             foreach (var r in SessionIndex.Read(file).Take(200))
             {
                 Func<string, string> g = k => { string v; return r.TryGetValue(k, out v) ? v : ""; };
@@ -491,9 +496,11 @@ namespace VRPerformanceLogger
             }
             if (rows.Count == 0) rows.Add(new SessionRow { Empty = true });
             string selected = sessions.SelectedItem is SessionRow ? ((SessionRow)sessions.SelectedItem).Id : null;
+            int top = sessions.TopIndex;
             sessions.BeginUpdate();
             sessions.Items.Clear();
             foreach (var r in rows) { int i = sessions.Items.Add(r); if (selected != null && r.Id == selected) sessions.SelectedIndex = i; }
+            if (top > 0 && top < sessions.Items.Count) sessions.TopIndex = top;   // a new row does not scroll the list back up
             sessions.EndUpdate();
         }
 
@@ -522,12 +529,7 @@ namespace VRPerformanceLogger
                 streamer = core.Streamer != null ? core.Streamer.Name : "";
                 fps = "";
             }
-            int x = (int)box.X + D(14), y = (int)box.Y, h = (int)box.Height, w = (int)box.Width;
-            var vc = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
-            Theme.DrawText(g, start, T.Body, T.Text, new Rectangle(x, y, D(150), h), vc);
-            Theme.DrawText(g, dur, T.Body, T.Text2, new Rectangle(x + D(160), y, D(80), h), vc);
-            Theme.DrawText(g, streamer, T.Body, T.Text2, new Rectangle(x + D(245), y, D(130), h), vc);
-            Theme.DrawText(g, fps, T.Body, T.Text2, new Rectangle(x + D(380), y, D(70), h), vc);
+            int x = (int)box.X + D(14), y = (int)box.Y, h = (int)box.Height;
             // Badge: what matters most first.
             string badge; Color c;
             if (r.Current) { badge = Texts.T("app.recording"); c = T.Accent; }
@@ -537,10 +539,21 @@ namespace VRPerformanceLogger
             else { badge = Texts.T("app.badge.clean"); c = T.Good; }
             var bs = TextRenderer.MeasureText(g, badge, T.Small, Size.Empty, TextFormatFlags.NoPadding);
             var br = new RectangleF(box.Right - bs.Width - D(36), y + h / 2 - D(11), bs.Width + D(16), D(22));
+            // Columns stop before the badge in a narrow window or a long language.
+            int limit = (int)br.Left - D(8);
+            var vc = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            Action<string, Color, int, int> col = (text, color, left, width) =>
+            {
+                int cw = Math.Min(width, limit - left);
+                if (cw > D(24)) Theme.DrawText(g, text, T.Body, color, new Rectangle(left, y, cw, h), vc);
+            };
+            col(start, T.Text, x, D(150));
+            col(dur, T.Text2, x + D(160), D(80));
+            col(streamer, T.Text2, x + D(245), D(130));
+            col(fps, T.Text2, x + D(380), D(70));
             Theme.FillRound(g, Theme.Mix(sel ? T.CardHover : T.Card, c, T.Dark ? 0.18 : 0.14), br, D(6));
             Theme.DrawText(g, badge, T.Small, c, Rectangle.Round(br), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
-            using (var f = new Font(T.IconFont, 8f))
-                Theme.DrawText(g, "\uE76C", f, T.Text3, new Rectangle((int)box.Right - D(22), y, D(16), h), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+            Theme.DrawText(g, "\uE76C", T.Icon8, T.Text3, new Rectangle((int)box.Right - D(22), y, D(16), h), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
         }
 
         void OpenSelected()
@@ -575,7 +588,8 @@ namespace VRPerformanceLogger
             {
                 timer.Dispose();
                 tips.Dispose();
-                foreach (var f in new[] { T.Body, T.Small, T.Title, T.Value, T.Brand }) f.Dispose();
+                if (appIcon != null) appIcon.Dispose();
+                T.DisposeFonts();
             }
             base.Dispose(disposing);
         }

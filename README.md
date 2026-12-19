@@ -93,7 +93,7 @@ replaces the files, and before uninstalling, it asks a running logger to close i
 `Local\VRPerformanceLogger.Stop`, any version). `config.ini` is kept on update. Uninstalling keeps the recorded sessions.
 `package.ps1` prints the SHA-256 of both files.
 
-Command line: `--background` (no window at start), `--stop` (ask the running logger to quit and wait up to 30 s),
+Command line: `--background` (no window at start), `--stop` (ask the running logger and standalone viewers to quit and wait up to 30 s),
 `--shot <png>` (pictures of the window 5 s after start, `<png>` and `<name>-settings.png`, then quit; for docs and checks). Starting the program again while
 it runs opens the running logger's window.
 
@@ -117,11 +117,13 @@ lock): `VRPerformanceLogger.exe --console --duration 60 --test-mark 20 --data C:
 `config.ini` `streamer = auto | newlink | pico | alvr | vd | steamlink | none` chooses the source of the stream
 values. With `auto` (the default) the logger checks every 5 seconds:
 
-1. the name of the headset's SteamVR driver (`Prop_TrackingSystemName_String`, read through OpenVR): `newlink`,
-   `pico`, `alvr`, `vrlink` (Steam Link), `virtualdesktop`;
-2. else the running programs or files: NewLink's driver or headset app wrote their live file in the last 10 s,
-   `PICO Connect.exe` / `ps_server.exe`, `ALVR Dashboard.exe` / `alvr_dashboard.exe`, `VirtualDesktop.Streamer.exe`;
-3. else `none`.
+1. NewLink's driver or headset app wrote their live file in the last 10 s (NewLink's driver names the headset family,
+   `pico`, `oculus` or `vive`, not itself);
+2. the name of the headset's SteamVR driver (`Prop_TrackingSystemName_String`, read through OpenVR): `newlink` (older
+   NewLink drivers), `pico`, `alvr`, `vrlink` (Steam Link), `virtualdesktop`;
+3. else the running programs: `PICO Connect.exe` / `ps_server.exe`, `ALVR Dashboard.exe` / `alvr_dashboard.exe`,
+   `VirtualDesktop.Streamer.exe`;
+4. else `none`.
 
 A change is recorded as a `logger/streamer` event. While SteamVR runs, `auto` does not fall back to `none` because a
 streamer process restarted. Set the streamer explicitly when several are installed and the wrong one is picked (for
@@ -224,9 +226,11 @@ sessions\<yyyy-MM-dd>\             one folder per day
   metrics.csv                     one row every sample_sec seconds (columns above)
   events.jsonl                    one JSON object per line: what happened, when, from which source
   snapshots\                      SteamVR settings and the streamer's settings at start and after each change, process lists
-  raw\*.log.gz                    log lines written during the session (spam and other players' names removed)
+  raw\*.log.gz                    log lines written during the session (spam, other players' names and device ids removed)
   incidents\<time>_<kind>\        info.json, the last 3 minutes of metrics, the last 200 events, 300 KB of every log
 background\events_<date>.jsonl    events outside sessions
+background\incidents\             incidents outside sessions (the newest 100)
+sessions.pending.csv              rows waiting while sessions.csv is locked by another program (Excel), added at the next session end
 logger.log                        the logger's own log
 ```
 
@@ -253,8 +257,8 @@ Sessions recorded by 1.x open in the viewer as before (their summary reads NewLi
 
 ## Privacy
 
-Everything stays in the data folder. VRChat lines that carry other players' names or IDs are kept out of the raw logs
-and events. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
+Everything stays in the data folder. VRChat lines that carry other players' names or IDs, and the headset serial, are
+kept out of the raw logs and events, and so are the PICO Connect lines that carry account, PC or device ids. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
 nothing is ever sent to a streamer.
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or
