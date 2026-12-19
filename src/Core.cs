@@ -19,7 +19,7 @@ namespace VRPerformanceLogger
     /// </summary>
     internal sealed class Core
     {
-        public const string Version = "2.2.0";
+        public const string Version = "2.2.1";
 
         static readonly HashSet<string> KeyProcs = new HashSet<string>
         {
@@ -75,7 +75,7 @@ namespace VRPerformanceLogger
         readonly Dictionary<string, DateTime> lastIncident = new Dictionary<string, DateTime>();
         /// <summary>The last 10 seconds of the values the freeze detector compares against (UsualThenAdd).</summary>
         readonly Dictionary<string, Queue<double>> usual = new Dictionary<string, Queue<double>>();
-        DateTime lastGpuFreezeUtc = DateTime.MinValue;
+        DateTime lastGpuFreezeUtc = DateTime.MinValue, lastFreezeUtc = DateTime.MinValue;
         readonly object tickLock = new object();
 
         Session session;
@@ -727,6 +727,9 @@ namespace VRPerformanceLogger
             return med;
         }
 
+        /// <summary>A freeze second within 5 s of the previous one belongs to the same freeze: one alert per freeze.</summary>
+        internal static bool SameFreeze(DateTime lastUtc, DateTime nowUtc) { return (nowUtc - lastUtc).TotalSeconds <= 5; }
+
         void Detect(Dictionary<string, double> row)
         {
             // The streamer's frame rate, else the one SteamVR's compositor shows (any streamer).
@@ -745,13 +748,18 @@ namespace VRPerformanceLogger
                 {
                     var f = fc.Value;
                     if (f.Key == "gpu") lastGpuFreezeUtc = DateTime.UtcNow;
-                    Emit("detector", "freeze_suspect", "warning", f.Value, null, 12, null, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual,
-                         "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
-                         "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual);
-                    if (session != null) session.FreezeSuspects++;
-                    QueueIncident("freeze_suspect", Json.Obj("why", f.Value, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss,
-                                                             "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "gpu_util", gpuUtil,
-                                                             "enc_ms", enc), 5);
+                    bool sameFreeze = SameFreeze(lastFreezeUtc, DateTime.UtcNow);
+                    lastFreezeUtc = DateTime.UtcNow;
+                    if (!sameFreeze)
+                    {
+                        Emit("detector", "freeze_suspect", "warning", f.Value, null, 12, null, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual,
+                             "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
+                             "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual);
+                        if (session != null) session.FreezeSuspects++;
+                        QueueIncident("freeze_suspect", Json.Obj("why", f.Value, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss,
+                                                                 "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "gpu_util", gpuUtil,
+                                                                 "enc_ms", enc), 5);
+                    }
                 }
                 if (pmax >= 60)
                 {

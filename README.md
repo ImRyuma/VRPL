@@ -232,7 +232,8 @@ An incident folder is written a few seconds after: a crash exit code of a VR or 
 display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze, or a user mark.
 
 A freeze alert compares each second with the 10 seconds before and names the most likely cause first, then what
-followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `unknown`):
+followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `unknown`). One freeze makes one alert: freeze
+seconds less than 5 s apart belong to the same freeze.
 
 - **GPU overload**: the game's GPU time per frame triples to 50 ms or more, one frame takes 250 ms or more on the GPU,
   or the GPU load jumps to 98 % or more. The encoder then waits for the GPU and the stream throughput falls: these are

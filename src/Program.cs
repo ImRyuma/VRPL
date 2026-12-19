@@ -732,6 +732,10 @@ namespace VRPerformanceLogger
             var hitchF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 16, 16, 459, 40, 40, 9, 9, false);
             Check(o, "one very slow GPU frame is a GPU stutter", hitchF != null && hitchF.Value.Key == "gpu"
                   && hitchF.Value.Value == "GPU overload: one frame took 459 ms on the GPU (usually 16 ms)", hitchF == null ? "null" : hitchF.Value.Value);
+            var t0 = new DateTime(2026, 12, 19, 3, 10, 36, DateTimeKind.Utc);
+            Check(o, "freeze seconds within 5 s make one alert, a later one a new alert",
+                  Core.SameFreeze(t0, t0.AddSeconds(1)) && Core.SameFreeze(t0, t0.AddSeconds(5)) && !Core.SameFreeze(t0, t0.AddSeconds(8))
+                  && !Core.SameFreeze(DateTime.MinValue, t0));
             var afterF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 80, 9, true);
             Check(o, "an encoder stall right after a GPU overload stays a GPU freeze", afterF != null && afterF.Value.Key == "gpu"
                   && afterF.Value.Value.StartsWith("After a GPU overload: encoding slowed"), afterF == null ? "null" : afterF.Value.Value);
