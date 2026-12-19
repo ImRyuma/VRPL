@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "installer": signs the Inno Setup installer, built around the signed program.
+     No product-name / product-version restriction here: Inno Setup pads its version strings with spaces, so an exact
+     match would fail. The file name carries the version, and the program inside was checked by "program". -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="VRPerformanceLogger-${version}-setup.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

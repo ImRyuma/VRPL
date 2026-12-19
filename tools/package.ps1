@@ -1,10 +1,11 @@
 # Builds the release files in dist\: the installer (Inno Setup 6) and a portable zip.
-#   powershell -ExecutionPolicy Bypass -File tools\package.ps1 [-Iscc <path to ISCC.exe>]
+#   powershell -ExecutionPolicy Bypass -File tools\package.ps1 [-Iscc <path to ISCC.exe>] [-SkipBuild]
+# -SkipBuild packages bin\VRPerformanceLogger.exe as it is (the release workflow signs it first).
 # The version comes from Core.Version (src\Core.cs). NewLink bundles the files of the portable zip.
-param([string]$Iscc)
+param([string]$Iscc, [switch]$SkipBuild)
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
-& (Join-Path $repo "build.ps1") | Out-Null
+if (-not $SkipBuild) { & (Join-Path $repo "build.ps1") | Out-Null }
 $m = Select-String -Path (Join-Path $repo "src\Core.cs") -Pattern 'Version = "([0-9.]+)"' | Select-Object -First 1
 if (-not $m) { throw "version not found in src\Core.cs" }
 $version = $m.Matches[0].Groups[1].Value

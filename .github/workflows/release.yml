@@ -1,0 +1,108 @@
+# Builds the release files on GitHub's own Windows runners and, once SignPath is set up (repository variable
+# SIGNPATH_ORGANIZATION_ID), has SignPath Foundation sign the program, then the installer built around it.
+# Run it by hand (Actions > Build and sign > Run workflow) or by pushing a tag v<version>.
+# The files to attach to the GitHub release are in the run's "release-<version>" artifact.
+name: Build and sign
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String src/Core.cs -Pattern 'Version = "([0-9.]+)"').Matches[0].Groups[1].Value
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$v") { throw "tag ${{ github.ref_name }} is not v$v (Core.Version)" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process bin/VRPerformanceLogger.exe -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow -RedirectStandardOutput selftest.txt
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "$($p.ExitCode) self-test check(s) failed" }
+
+      - name: Upload the unsigned program
+        if: env.SIGN == 'true'
+        id: upload-program
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-program
+          path: bin/VRPerformanceLogger.exe
+
+      - name: Sign the program
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.upload-program.outputs.artifact-id }}
+          wait-for-completion: true
+          # Every release-signing request waits for a manual approval in SignPath.
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: bin
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Package
+        shell: pwsh
+        run: ./tools/package.ps1 -SkipBuild
+
+      - name: Upload the unsigned installer
+        if: env.SIGN == 'true'
+        id: upload-installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-installer
+          path: dist/VRPerformanceLogger-${{ steps.version.outputs.version }}-setup.exe
+
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.upload-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: dist
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+
+      - name: Hashes
+        shell: pwsh
+        run: Get-FileHash dist/* -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf) }
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ steps.version.outputs.version }}
+          path: dist/*
