@@ -8,7 +8,6 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    branches: [feature/ci-signpath]  # TEMP: test run, removed before merging
 
 permissions:
   contents: read
@@ -20,7 +19,7 @@ jobs:
     env:
       SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Version
         id: version
