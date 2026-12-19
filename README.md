@@ -44,7 +44,7 @@ Dark or light like Windows, in NewLink's style, drawn with Windows' own graphics
 it; the logger keeps recording from the notification area.
 
 - **Live**: the state (waiting for SteamVR, or recording with its duration, the streamer, SteamVR's connection, the
-  VRChat world and the incidents so far), **Mark an issue**, the last minute of the frame rate, GPU load, encode time
+  VRChat world and the incidents so far), **Mark an issue**, the live frame rate, GPU load, encode time
   and ping, the last freeze alert with its cause, and the recent sessions (from `sessions.csv`) with what matters most
   in each: crashes, freeze alerts, incidents, or none. Double-click a session to open it in the viewer.
 - The side bar also opens the viewer and the session folder, and quits the logger.
