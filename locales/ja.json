@@ -152,5 +152,16 @@
   "viewer.series.vrchat_gpu": "VRChat の GPU",
   "viewer.series.vrc_avatar_loads": "読み込まれたアバター",
   "viewer.series.vrc_avatar_dl_mb": "ダウンロードしたアバター",
-  "viewer.series.vrc_err": "VRChat のエラー"
+  "viewer.series.vrc_err": "VRChat のエラー",
+  "app.nav.live": "ライブ",
+  "app.nav.viewer": "セッションビューアー",
+  "app.nav.folder": "セッションフォルダー",
+  "app.sessions.title": "最近のセッション",
+  "app.mark.short": "問題を記録",
+  "app.freeze.last": "{time} にフリーズ",
+  "app.badge.clean": "問題なし",
+  "app.badge.freezes": "フリーズ {n} 件",
+  "app.badge.crashes": "クラッシュ {n} 件",
+  "app.badge.incidents": "インシデント {n} 件",
+  "app.data.folder": "データフォルダー"
 }

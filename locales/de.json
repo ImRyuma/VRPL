@@ -152,5 +152,16 @@
   "viewer.series.vrchat_gpu": "VRChat-GPU",
   "viewer.series.vrc_avatar_loads": "Geladene Avatare",
   "viewer.series.vrc_avatar_dl_mb": "Heruntergeladene Avatare",
-  "viewer.series.vrc_err": "VRChat-Fehler"
+  "viewer.series.vrc_err": "VRChat-Fehler",
+  "app.nav.live": "Live",
+  "app.nav.viewer": "Sitzungsansicht",
+  "app.nav.folder": "Sitzungsordner",
+  "app.sessions.title": "Letzte Sitzungen",
+  "app.mark.short": "Problem markieren",
+  "app.freeze.last": "Freeze um {time}",
+  "app.badge.clean": "Kein Problem",
+  "app.badge.freezes": "{n} Freeze(s)",
+  "app.badge.crashes": "{n} Absturz/Abstürze",
+  "app.badge.incidents": "{n} Vorfall/Vorfälle",
+  "app.data.folder": "Datenordner"
 }

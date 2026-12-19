@@ -152,5 +152,16 @@
   "viewer.series.vrchat_gpu": "GPU VRChat",
   "viewer.series.vrc_avatar_loads": "Загружено аватаров",
   "viewer.series.vrc_avatar_dl_mb": "Скачано аватаров",
-  "viewer.series.vrc_err": "Ошибки VRChat"
+  "viewer.series.vrc_err": "Ошибки VRChat",
+  "app.nav.live": "Сейчас",
+  "app.nav.viewer": "Просмотр сессий",
+  "app.nav.folder": "Папка сессии",
+  "app.sessions.title": "Последние сессии",
+  "app.mark.short": "Отметить проблему",
+  "app.freeze.last": "Зависание в {time}",
+  "app.badge.clean": "Без проблем",
+  "app.badge.freezes": "Зависаний: {n}",
+  "app.badge.crashes": "Сбоев: {n}",
+  "app.badge.incidents": "Инцидентов: {n}",
+  "app.data.folder": "Папка данных"
 }

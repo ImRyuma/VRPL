@@ -152,5 +152,16 @@
   "viewer.series.vrchat_gpu": "VRChat GPU",
   "viewer.series.vrc_avatar_loads": "已加载的模型",
   "viewer.series.vrc_avatar_dl_mb": "已下载的模型",
-  "viewer.series.vrc_err": "VRChat 错误"
+  "viewer.series.vrc_err": "VRChat 错误",
+  "app.nav.live": "实时",
+  "app.nav.viewer": "会话查看器",
+  "app.nav.folder": "会话文件夹",
+  "app.sessions.title": "最近的会话",
+  "app.mark.short": "标记问题",
+  "app.freeze.last": "{time} 卡顿",
+  "app.badge.clean": "无问题",
+  "app.badge.freezes": "{n} 次卡顿",
+  "app.badge.crashes": "{n} 次崩溃",
+  "app.badge.incidents": "{n} 个事件",
+  "app.data.folder": "数据文件夹"
 }

@@ -36,7 +36,7 @@
     ["steamvr", "vr_reproj", "", null], ["steamvr", "vr_app_gpu_ms", "ms", null], ["steamvr", "vr_app_gpu_ms_max", "ms", null],
     ["steamvr", "vr_cmp_gpu_ms", "ms", null], ["steamvr", "vr_frame_ms", "ms", null],
   ].map(([group, key, unit, range]) => ({ group, key, unit, range }));
-  const PALETTE = ["#2f6fed", "#e5484d", "#12a594", "#f5a524", "#8e4ec6", "#e93d82", "#0091ff", "#3e9b4f", "#ad7f58", "#7c66dc", "#f76b15", "#5b6b84"];
+  const PALETTE = ["#6d86ff", "#ff6b8b", "#2fbfb5", "#f5a524", "#a77cf6", "#e93d82", "#3aa0ff", "#47b866", "#c08a5c", "#8f7cf0", "#f76b15", "#7a86a8"];
   const DEFAULT_SELECTION = ["drv_fps", "vr_app_fps", "hmd_fps", "enc_avg100_ms", "ping_avg", "gpu_util"];
 
   // Event markers: [category, test, color]

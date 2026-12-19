@@ -40,12 +40,17 @@ the GPU, CPU, memory, network and VRChat context to every session.
 
 ### Window
 
-- The state: waiting for SteamVR, or recording with its duration, the streamer in use, SteamVR's connection, the
-  headset ping and the incidents so far.
-- Buttons: open the viewer, mark an issue, open the session folder.
-- The recent sessions (from `sessions.csv`): start, duration, streamer, frame rate, incidents, crashes.
-- Settings, applied at once without cutting the session: streaming program (automatic or a fixed one), measure interval
-  (`sample_sec`), language (Windows' language or English, French, German, Spanish, Italian, Brazilian Portuguese, Russian, Japanese, Korean, Simplified Chinese), start with Windows.
+Dark or light like Windows, in NewLink's style, drawn with Windows' own graphics (no browser engine). Closing it frees
+it; the logger keeps recording from the notification area.
+
+- **Live**: the state (waiting for SteamVR, or recording with its duration, the streamer, SteamVR's connection, the
+  VRChat world and the incidents so far), **Mark an issue**, the last minute of the frame rate, GPU load, encode time
+  and ping, the last freeze alert with its cause, and the recent sessions (from `sessions.csv`) with what matters most
+  in each: crashes, freeze alerts, incidents, or none. Double-click a session to open it in the viewer.
+- The side bar also opens the viewer and the session folder, and quits the logger.
+- **Settings**, applied at once without cutting the session: streaming program (automatic or a fixed one), measure
+  interval (`sample_sec`), language (Windows' language or English, French, German, Spanish, Italian, Brazilian
+  Portuguese, Russian, Japanese, Korean, Simplified Chinese), start with Windows, and the data folder.
   They are saved to `user.ini` in the data folder and win over `config.ini`.
 - When another program starts the logger (`managed_by` in `config.ini`, set by NewLink's bundle), the window does not
   open at start and the "start with Windows" option is left to that program.
@@ -89,7 +94,7 @@ replaces the files, and before uninstalling, it asks a running logger to close i
 `package.ps1` prints the SHA-256 of both files.
 
 Command line: `--background` (no window at start), `--stop` (ask the running logger to quit and wait up to 30 s),
-`--shot <png>` (picture of the window 5 s after start, then quit; for docs and checks). Starting the program again while
+`--shot <png>` (pictures of the window 5 s after start, `<png>` and `<name>-settings.png`, then quit; for docs and checks). Starting the program again while
 it runs opens the running logger's window.
 
 `tools\make-icon.ps1` draws the logo: `assets\vrpl.ico` (program, window and installer icon) and `assets\logo.png`.

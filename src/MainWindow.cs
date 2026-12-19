@@ -44,26 +44,36 @@ namespace VRPerformanceLogger
     }
 
     /// <summary>
-    /// The logger's window: what it is doing, the recent sessions and the settings a user changes. Closing it hides it;
-    /// the logger keeps recording from the notification area until "Quit" (here or in the tray menu).
+    /// The logger's window, in NewLink's style: a side bar (Live, Settings, the viewer, the data folder, Quit), the live
+    /// state with the last minute of the main values, the last freeze and the recent sessions. Everything is drawn with
+    /// GDI (Ui.cs). Closing it frees it: the logger keeps recording from the notification area, and the window is built
+    /// again when it is opened.
     /// </summary>
     internal sealed class MainWindow : Form
     {
         readonly Core core;
         readonly Config cfg;
         readonly TrayApp tray;
+        readonly Theme T;
         readonly Timer timer;
-        readonly Panel dot = new Panel();
-        readonly Label state = new Label(), detail = new Label(), version = new Label(), sampleNote = new Label();
-        readonly Button viewerBtn = new Button(), markBtn = new Button(), folderBtn = new Button(), quitBtn = new Button();
-        readonly GroupBox sessionsBox = new GroupBox(), settingsBox = new GroupBox();
-        readonly ListView sessions = new ListView();
-        readonly Label streamerLbl = new Label(), sampleLbl = new Label(), langLbl = new Label(), managedLbl = new Label();
-        readonly ComboBox streamerBox = new ComboBox(), langBox = new ComboBox();
-        readonly NumericUpDown sampleBox = new NumericUpDown();
-        readonly CheckBox autostartBox = new CheckBox();
-        readonly LinkLabel dataLink = new LinkLabel();
-        Color dotColor = Color.Gray;
+        readonly Panel side = new Panel(), content = new Panel(), live = new Panel(), settings = new Panel();
+        readonly NavItem navLive, navSettings, navViewer, navFolder, navQuit;
+        readonly StatusCard status;
+        readonly FlatButton markBtn;
+        readonly Tile fpsTile, gpuTile, encTile, pingTile;
+        readonly Banner freeze;
+        readonly Label sessionsTitle = new Label();
+        readonly ListBox sessions = new ListBox();
+        readonly CardPanel settingsCard;
+        readonly Label settingsTitle = new Label(), streamerLbl = new Label(), sampleLbl = new Label(), sampleNote = new Label(),
+                       langLbl = new Label(), autostartLbl = new Label(), managedLbl = new Label(), dataLbl = new Label();
+        readonly Choice streamerBox, langBox;
+        readonly Stepper sampleBox;
+        readonly ToggleSwitch autostartBox;
+        readonly FlatButton dataBtn;
+        readonly ToolTip tips = new ToolTip();
+        Icon appIcon;
+        Dictionary<string, double> shownRow;
         bool loading;
         DateTime sessionsStamp = DateTime.MinValue;
         string sessionsCurrent;
@@ -75,133 +85,200 @@ namespace VRPerformanceLogger
             this.core = core;
             this.cfg = cfg;
             this.tray = tray;
-            Font = new Font("Segoe UI", 9f);
-            AutoScaleMode = AutoScaleMode.Font;
+            T = Theme.Load();
+            Font = T.Body;
+            BackColor = T.Bg;
+            ForeColor = T.Text;
+            AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(560, 520);
-            ClientSize = new Size(700, 620);
             ShowInTaskbar = true;
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = appIcon; } catch { }
+
+            navLive = new NavItem(T) { Glyph = "\uE9D9", Selected = true };
+            navSettings = new NavItem(T) { Glyph = "\uE713" };
+            navViewer = new NavItem(T) { Glyph = "\uE9D2" };
+            navFolder = new NavItem(T) { Glyph = "\uE838" };
+            navQuit = new NavItem(T) { Glyph = "\uE7E8" };
+            status = new StatusCard(T);
+            markBtn = new FlatButton(T) { Primary = true, Glyph = "\uE7C1", Surface = T.Card };
+            fpsTile = new Tile(T) { Line = T.Accent, Unit = "fps" };
+            gpuTile = new Tile(T) { Line = T.Accent2, Unit = "%", Format = "0" };
+            encTile = new Tile(T) { Line = Color.FromArgb(0x5f, 0xd4, 0xcf), Unit = "ms", Format = "0.0" };
+            pingTile = new Tile(T) { Line = T.Warn, Unit = "ms", Format = "0" };
+            freeze = new Banner(T) { Visible = false };
+            settingsCard = new CardPanel(T);
+            sampleBox = new Stepper(T);
+            streamerBox = new Choice(T);
+            langBox = new Choice(T);
+            autostartBox = new ToggleSwitch(T);
+            dataBtn = new FlatButton(T) { Glyph = "\uE838", Surface = T.Card };
+
             BuildLayout();
             ApplyTexts();
             LoadSettings();
+            float s = DeviceDpi / 96f;
+            MinimumSize = new Size((int)(720 * s), (int)(540 * s));
+            ClientSize = new Size((int)(860 * s), (int)(620 * s));
             RefreshState();
             RefreshSessions(true);
             timer = new Timer { Interval = 1000 };
-            timer.Tick += (s, e) => { RefreshState(); RefreshSessions(false); };
+            timer.Tick += (o, e) => { RefreshState(); RefreshSessions(false); };
             timer.Start();
+        }
+
+        int D(float px) { return (int)Math.Round(px * DeviceDpi / 96f); }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            T.StyleTitleBar(Handle);
+            T.StyleNative(sessions, "DarkMode_Explorer");
         }
 
         void BuildLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(12) };
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Controls.Add(root);
+            // Side bar: the app's name, the two pages, then actions.
+            side.Dock = DockStyle.Left;
+            side.BackColor = T.Side;
+            side.Paint += PaintSide;
+            side.Layout += (o, e) => LayoutSide();
+            foreach (var n in new[] { navLive, navSettings, navViewer, navFolder, navQuit }) side.Controls.Add(n);
+            navLive.Click += (o, e) => ShowPage(false);
+            navSettings.Click += (o, e) => ShowPage(true);
+            navViewer.Click += (o, e) => tray.OpenViewer(true, null);
+            navFolder.Click += (o, e) => TrayApp.OpenFolder(core.CurrentSessionDir ?? core.DataDir);
+            navQuit.Click += (o, e) => tray.Quit();
 
-            // State: a coloured dot (grey waiting, green recording, orange recent incident), a title line and a detail line.
-            var head = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0, 0, 0, 8) };
-            head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            dot.Size = new Size(18, 18);
-            dot.Margin = new Padding(0, 6, 10, 0);
-            dot.Paint += (s, e) =>
-            {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (var b = new SolidBrush(dotColor)) e.Graphics.FillEllipse(b, 1, 1, dot.Width - 3, dot.Height - 3);
-            };
-            state.AutoSize = true;
-            state.Font = new Font(Font.FontFamily, 13f, FontStyle.Bold);
-            detail.AutoSize = true;
-            detail.ForeColor = SystemColors.GrayText;
-            var lines = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
-            lines.Controls.Add(state);
-            lines.Controls.Add(detail);
-            head.Controls.Add(dot, 0, 0);
-            head.Controls.Add(lines, 1, 0);
-            root.Controls.Add(head, 0, 0);
+            content.Dock = DockStyle.Fill;
+            content.BackColor = T.Bg;
+            content.Controls.Add(live);
+            content.Controls.Add(settings);
+            Controls.Add(content);
+            Controls.Add(side);
 
-            var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 0, 0, 8) };
-            foreach (var b in new[] { viewerBtn, markBtn, folderBtn }) { b.AutoSize = true; b.Padding = new Padding(6, 2, 6, 2); actions.Controls.Add(b); }
-            viewerBtn.Click += (s, e) => tray.OpenViewer(true, null);
-            markBtn.Click += (s, e) => { core.Mark("window"); SystemSounds.Asterisk.Play(); };
-            folderBtn.Click += (s, e) => TrayApp.OpenFolder(core.CurrentSessionDir ?? core.DataDir);
-            root.Controls.Add(actions, 0, 1);
+            // Live page: state, live values, last freeze, recent sessions (a double-click opens one in the viewer).
+            live.Dock = DockStyle.Fill;
+            live.BackColor = T.Bg;
+            live.Layout += (o, e) => LayoutLive();
+            markBtn.Click += (o, e) => { core.Mark("window"); SystemSounds.Asterisk.Play(); };
+            sessionsTitle.AutoSize = false;
+            sessionsTitle.ForeColor = T.Text2;
+            sessionsTitle.BackColor = T.Bg;
+            sessionsTitle.Font = T.Small;
+            sessions.DrawMode = DrawMode.OwnerDrawFixed;
+            sessions.BorderStyle = BorderStyle.None;
+            sessions.BackColor = T.Bg;
+            sessions.ForeColor = T.Text;
+            sessions.IntegralHeight = false;
+            sessions.ItemHeight = D(48);
+            sessions.DrawItem += DrawSession;
+            sessions.DoubleClick += (o, e) => OpenSelected();
+            sessions.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) OpenSelected(); };
+            live.Controls.Add(markBtn);
+            foreach (Control c in new Control[] { status, fpsTile, gpuTile, encTile, pingTile, freeze, sessionsTitle, sessions }) live.Controls.Add(c);
 
-            // Recent sessions; a double-click opens one in the viewer.
-            sessionsBox.Dock = DockStyle.Fill;
-            sessionsBox.Padding = new Padding(8);
-            sessions.Dock = DockStyle.Fill;
-            sessions.View = View.Details;
-            sessions.FullRowSelect = true;
-            sessions.MultiSelect = false;
-            sessions.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-            for (int i = 0; i < 6; i++) sessions.Columns.Add("");
-            sessions.ItemActivate += (s, e) =>
-            {
-                if (sessions.SelectedItems.Count == 1) tray.OpenViewer(true, sessions.SelectedItems[0].Tag as string);
-            };
-            sessionsBox.Controls.Add(sessions);
-            root.Controls.Add(sessionsBox, 0, 2);
-
-            settingsBox.Dock = DockStyle.Fill;
-            settingsBox.AutoSize = true;
-            settingsBox.Padding = new Padding(8);
-            settingsBox.Margin = new Padding(3, 8, 3, 3);
-            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
+            // Settings page: one card with the settings a user changes.
+            settings.Dock = DockStyle.Fill;
+            settings.BackColor = T.Bg;
+            settings.Visible = false;
+            settings.Padding = new Padding(D(20));
+            settingsTitle.Dock = DockStyle.Top;
+            settingsTitle.Height = D(40);
+            settingsTitle.Font = T.Title;
+            settingsTitle.ForeColor = T.Text;
+            settingsTitle.BackColor = T.Bg;
+            settingsCard.Dock = DockStyle.Top;
+            settingsCard.AutoSize = true;
+            settingsCard.Padding = new Padding(D(18), D(12), D(18), D(12));
+            var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, BackColor = T.Card };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (var l in new[] { streamerLbl, sampleLbl, langLbl }) { l.AutoSize = true; l.Anchor = AnchorStyles.Left; l.Margin = new Padding(0, 6, 12, 0); }
-            streamerBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            streamerBox.Width = 260;
-            langBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            langBox.Width = 260;
+            foreach (var l in new[] { streamerLbl, sampleLbl, langLbl, autostartLbl, dataLbl })
+            {
+                l.AutoSize = true; l.Anchor = AnchorStyles.Left; l.Margin = new Padding(0, D(12), D(24), D(12));
+                l.ForeColor = T.Text; l.BackColor = T.Card; l.MaximumSize = new Size(D(230), 0);
+            }
+            foreach (var cb in new[] { streamerBox, langBox })
+            {
+                cb.Size = new Size(D(280), D(34)); cb.Anchor = AnchorStyles.Left; cb.Margin = new Padding(0, D(6), 0, D(6));
+            }
+            sampleBox.Size = new Size(D(112), D(32));
             sampleBox.Minimum = 1;
             sampleBox.Maximum = 30;
-            sampleBox.Width = 60;
-            sampleNote.AutoSize = true;
-            sampleNote.ForeColor = SystemColors.GrayText;
-            sampleNote.Margin = new Padding(6, 6, 0, 0);
-            var sampleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+            foreach (var l in new[] { sampleNote, managedLbl }) { l.AutoSize = true; l.ForeColor = T.Text2; l.BackColor = T.Card; l.Font = T.Small; }
+            sampleNote.Margin = new Padding(D(10), D(8), 0, 0);
+            sampleNote.MaximumSize = new Size(D(300), 0);
+            var sampleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, D(4), 0, D(4)), BackColor = T.Card, Anchor = AnchorStyles.Left };
             sampleRow.Controls.Add(sampleBox);
             sampleRow.Controls.Add(sampleNote);
-            autostartBox.AutoSize = true;
-            autostartBox.Margin = new Padding(0, 8, 0, 0);
-            managedLbl.AutoSize = true;
-            managedLbl.ForeColor = SystemColors.GrayText;
-            managedLbl.Margin = new Padding(0, 8, 0, 0);
+            autostartBox.Size = new Size(D(48), D(28));
+            autostartBox.Anchor = AnchorStyles.Left;
+            managedLbl.Margin = new Padding(0, D(12), 0, D(12));
+            managedLbl.Anchor = AnchorStyles.Left;
+            dataBtn.Anchor = AnchorStyles.Left;
+            dataBtn.Click += (o, e) => TrayApp.OpenFolder(core.DataDir);
             grid.Controls.Add(streamerLbl, 0, 0); grid.Controls.Add(streamerBox, 1, 0);
             grid.Controls.Add(sampleLbl, 0, 1); grid.Controls.Add(sampleRow, 1, 1);
             grid.Controls.Add(langLbl, 0, 2); grid.Controls.Add(langBox, 1, 2);
-            grid.Controls.Add(autostartBox, 0, 3); grid.SetColumnSpan(autostartBox, 2);
+            grid.Controls.Add(autostartLbl, 0, 3); grid.Controls.Add(autostartBox, 1, 3);
             grid.Controls.Add(managedLbl, 0, 4); grid.SetColumnSpan(managedLbl, 2);
-            settingsBox.Controls.Add(grid);
-            root.Controls.Add(settingsBox, 0, 3);
-            streamerBox.SelectedIndexChanged += (s, e) => OnStreamer();
-            sampleBox.ValueChanged += (s, e) => OnSample();
-            langBox.SelectedIndexChanged += (s, e) => OnLanguage();
-            autostartBox.CheckedChanged += (s, e) => OnAutostart();
+            grid.Controls.Add(dataLbl, 0, 5); grid.Controls.Add(dataBtn, 1, 5);
+            settingsCard.Controls.Add(grid);
+            settings.Controls.Add(settingsCard);
+            settings.Controls.Add(settingsTitle);
+            streamerBox.SelectedIndexChanged += (o, e) => OnStreamer();
+            sampleBox.ValueChanged += (o, e) => OnSample();
+            langBox.SelectedIndexChanged += (o, e) => OnLanguage();
+            autostartBox.CheckedChanged += (o, e) => OnAutostart();
+        }
 
-            var foot = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(3, 8, 3, 0) };
-            foot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var info = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
-            version.AutoSize = true;
-            version.ForeColor = SystemColors.GrayText;
-            dataLink.AutoSize = true;
-            dataLink.LinkClicked += (s, e) => TrayApp.OpenFolder(core.DataDir);
-            info.Controls.Add(version);
-            info.Controls.Add(dataLink);
-            quitBtn.AutoSize = true;
-            quitBtn.Padding = new Padding(6, 2, 6, 2);
-            quitBtn.Anchor = AnchorStyles.Right;
-            quitBtn.Click += (s, e) => tray.Quit();
-            foot.Controls.Add(info, 0, 0);
-            foot.Controls.Add(quitBtn, 1, 0);
-            root.Controls.Add(foot, 0, 4);
+        public void ShowPage(bool showSettings)
+        {
+            navLive.Selected = !showSettings;
+            navSettings.Selected = showSettings;
+            live.Visible = !showSettings;
+            settings.Visible = showSettings;
+        }
+
+        void LayoutSide()
+        {
+            side.Width = D(200);
+            int x = D(10), w = side.Width - 2 * x, h = D(38), y = D(64);
+            navLive.SetBounds(x, y, w, h); y += h + D(4);
+            navSettings.SetBounds(x, y, w, h);
+            int bottom = side.Height - D(40);
+            navQuit.SetBounds(x, bottom - h, w, h);
+            navFolder.SetBounds(x, bottom - 2 * h - D(4), w, h);
+            navViewer.SetBounds(x, bottom - 3 * h - D(8), w, h);
+        }
+
+        void PaintSide(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            if (appIcon != null) g.DrawIcon(appIcon, new Rectangle(D(18), D(20), D(24), D(24)));
+            Theme.DrawText(g, "VR Performance Logger", T.Brand, T.Text, new Rectangle(D(50), D(14), side.Width - D(54), D(36)),
+                       TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+            Theme.DrawText(g, Core.Version, T.Small, T.Text3, new Rectangle(D(20), side.Height - D(34), side.Width - D(24), D(24)), TextFormatFlags.VerticalCenter);
+        }
+
+        void LayoutLive()
+        {
+            int pad = D(20), gap = D(12), w = live.Width - 2 * pad, y = pad;
+            if (w <= 0) return;
+            status.SetBounds(pad, y, w, D(72));
+            var bs = markBtn.Measure();
+            status.RightReserve = bs.Width + D(16);
+            markBtn.SetBounds(pad + w - bs.Width - D(16), y + (D(72) - bs.Height) / 2, bs.Width, bs.Height);
+            markBtn.BringToFront();
+            y += D(72) + gap;
+            int tw = (w - 3 * gap) / 4, th = D(96);
+            var tiles = new[] { fpsTile, gpuTile, encTile, pingTile };
+            for (int i = 0; i < 4; i++) tiles[i].SetBounds(pad + i * (tw + gap), y, tw, th);
+            y += th + gap;
+            if (freeze.Visible) { freeze.SetBounds(pad, y, w, D(40)); y += D(40) + gap; }
+            sessionsTitle.SetBounds(pad + D(2), y + D(4), w, D(22));
+            y += D(28);
+            sessions.SetBounds(pad, y, w, Math.Max(D(60), live.Height - y - pad));
         }
 
         /// <summary>Every text of the window, in the current language (called again when the language changes).</summary>
@@ -209,23 +286,28 @@ namespace VRPerformanceLogger
         {
             loading = true;
             Text = "VR Performance Logger";
-            viewerBtn.Text = Texts.T("app.open_viewer");
-            markBtn.Text = Texts.T("app.mark", "hotkey", cfg.Hotkey);
-            folderBtn.Text = Texts.T("app.open_folder");
-            sessionsBox.Text = Texts.T("app.sessions");
-            string[] cols = { "app.col.start", "app.col.duration", "app.col.streamer", "app.col.fps", "app.col.incidents", "app.col.crashes" };
-            int[] widths = { 140, 80, 130, 80, 80, 80 };
-            for (int i = 0; i < cols.Length; i++) { sessions.Columns[i].Text = Texts.T(cols[i]); sessions.Columns[i].Width = widths[i]; }
-            settingsBox.Text = Texts.T("app.settings");
+            navLive.Text = Texts.T("app.nav.live");
+            navSettings.Text = Texts.T("app.settings");
+            navViewer.Text = Texts.T("app.nav.viewer");
+            navFolder.Text = Texts.T("app.nav.folder");
+            navQuit.Text = Texts.T("app.quit");
+            markBtn.Text = Texts.T("app.mark.short");
+            tips.SetToolTip(markBtn, Texts.T("app.mark", "hotkey", cfg.Hotkey));
+            fpsTile.Title = Texts.T("app.col.fps");
+            gpuTile.Title = Texts.T("viewer.series.gpu_util");
+            encTile.Title = Texts.T("viewer.series.enc_avg100_ms");
+            pingTile.Title = Texts.T("viewer.series.ping_avg");
+            sessionsTitle.Text = Texts.T("app.sessions.title");
+            settingsTitle.Text = Texts.T("app.settings");
             streamerLbl.Text = Texts.T("app.streamer");
             sampleLbl.Text = Texts.T("app.sample");
-            sampleNote.Text = Texts.T("app.sample.note");
             langLbl.Text = Texts.T("app.language");
-            autostartBox.Text = Texts.T("app.autostart");
+            autostartLbl.Text = Texts.T("app.autostart");
             managedLbl.Text = cfg.ManagedBy.Length > 0 ? Texts.T("app.managed", "app", cfg.ManagedBy) : "";
-            quitBtn.Text = Texts.T("app.quit");
-            version.Text = "VR Performance Logger " + Core.Version;
-            dataLink.Text = Texts.T("app.data", "path", core.DataDir);
+            dataLbl.Text = Texts.T("app.data.folder");
+            dataBtn.Text = core.DataDir;
+            var ds = dataBtn.Measure();
+            dataBtn.Size = new Size(Math.Min(ds.Width, D(420)), ds.Height);
             int si = streamerBox.SelectedIndex;
             streamerBox.Items.Clear();
             foreach (string id in StreamerIds) streamerBox.Items.Add(Texts.T("app.streamer." + id));
@@ -234,6 +316,9 @@ namespace VRPerformanceLogger
             langBox.Items.Clear();
             foreach (string l in Texts.Languages) langBox.Items.Add(l == "auto" ? Texts.T("app.language.auto") : Texts.NameOf(l));
             langBox.SelectedIndex = li >= 0 ? li : 0;
+            streamerBox.Invalidate(); langBox.Invalidate();
+            foreach (var t in new Control[] { fpsTile, gpuTile, encTile, pingTile, side }) t.Invalidate();
+            live.PerformLayout();
             loading = false;
             RefreshState();
             RefreshSessions(true);
@@ -247,7 +332,7 @@ namespace VRPerformanceLogger
             langBox.SelectedIndex = Math.Max(0, Array.IndexOf(Texts.Languages, cfg.Language));
             autostartBox.Checked = Autostart.Enabled;
             // When another program starts and stops the logger (NewLink), it also decides when it runs.
-            autostartBox.Visible = cfg.ManagedBy.Length == 0;
+            autostartBox.Visible = autostartLbl.Visible = cfg.ManagedBy.Length == 0;
             managedLbl.Visible = cfg.ManagedBy.Length > 0;
             loading = false;
         }
@@ -271,7 +356,7 @@ namespace VRPerformanceLogger
         void OnSample()
         {
             if (loading) return;
-            int sec = (int)sampleBox.Value;
+            int sec = sampleBox.Value;
             core.SetSampleSecSetting(sec);
             cfg.SampleSec = sec;
             Save();
@@ -298,35 +383,68 @@ namespace VRPerformanceLogger
             }
         }
 
+        static double First(Dictionary<string, double> row, params string[] keys)
+        {
+            double v;
+            foreach (string k in keys) if (row.TryGetValue(k, out v) && !double.IsNaN(v)) return v;
+            return double.NaN;
+        }
+
         void RefreshState()
         {
             var s = core.CurrentSession;
             var st = core.Streamer;
             bool incident = (DateTime.Now - core.LastIncidentLocal).TotalMinutes < 10;
-            Color c = s == null ? Color.FromArgb(150, 150, 150) : incident ? Color.FromArgb(240, 150, 30) : Color.FromArgb(40, 190, 80);
-            if (c != dotColor) { dotColor = c; dot.Invalidate(); }
-            string title;
-            if (s == null) title = Texts.T("app.state.waiting");
+            status.Dot = s == null ? T.Text3 : incident ? T.Warn : T.Good;
+            if (s == null) status.Title = Texts.T("app.state.waiting");
             else
             {
                 var d = DateTime.Now - s.Start;
-                title = Texts.T("app.state.recording", "time", ((int)d.TotalHours).ToString("0") + ":" + d.Minutes.ToString("00") + ":" + d.Seconds.ToString("00"));
+                status.Title = Texts.T("app.state.recording", "time", ((int)d.TotalHours).ToString("0") + ":" + d.Minutes.ToString("00") + ":" + d.Seconds.ToString("00"));
             }
-            if (state.Text != title) state.Text = title;
             var parts = new List<string>();
             string sname = st == null || st.Id == "none" ? Texts.T("app.streamer.none") : st.Name;
             parts.Add(Texts.T("app.detail.streamer", "name", sname) + (cfg.Streamer == "auto" && st != null && st.Id != "none" ? " (" + Texts.T("app.detail.detected") + ")" : ""));
             var vr = core.OpenVr;
             if (vr != null && vr.Connected) parts.Add(Texts.T("app.detail.steamvr_on"));
             else if (s == null) parts.Add(Texts.T("app.detail.steamvr_off"));
-            if (s != null && !double.IsNaN(core.LastPing)) parts.Add(Texts.T("app.detail.ping", "ms", Math.Round(core.LastPing).ToString("0")));
+            if (s != null && s.Worlds.Count > 0) parts.Add(s.Worlds[s.Worlds.Count - 1]);
             if (s != null && s.Incidents > 0) parts.Add(Texts.T("app.detail.incidents", "n", s.Incidents));
-            string dl = string.Join("  ·  ", parts);
+            status.Detail = string.Join("  ·  ", parts);
+            status.Invalidate();
+
+            // Live values: one point per second while recording.
+            var row = core.LastRow;
+            if (row == null) { if (shownRow != null) foreach (var t in new[] { fpsTile, gpuTile, encTile, pingTile }) t.Clear(); }
+            else if (!ReferenceEquals(row, shownRow))
+            {
+                fpsTile.Push(First(row, "drv_fps", "vr_fps", "hmd_fps"));
+                gpuTile.Push(First(row, "gpu_util"));
+                encTile.Push(First(row, "enc_avg100_ms", "hmd_encode_ms"));
+                pingTile.Push(First(row, "ping_avg"));
+            }
+            shownRow = row;
+
+            bool showFreeze = s != null && core.LastFreezeText != null && core.LastFreezeLocal >= s.Start;
+            if (showFreeze)
+            {
+                freeze.Head = Texts.T("app.freeze.last", "time", core.LastFreezeLocal.ToString("HH:mm:ss"));
+                freeze.Body = core.LastFreezeText;
+                freeze.Invalidate();
+            }
+            if (freeze.Visible != showFreeze) { freeze.Visible = showFreeze; live.PerformLayout(); }
+
             // NewLink sets the row interval from its own page (settings.ini); show what is in use.
             int now = core.SampleSecNow;
             string note = now != cfg.SampleSec && st != null && st.Id == "newlink" ? Texts.T("app.sample.newlink", "sec", now) : Texts.T("app.sample.note");
             if (sampleNote.Text != note) sampleNote.Text = note;
-            if (detail.Text != dl) detail.Text = dl;
+        }
+
+        sealed class SessionRow
+        {
+            public string Id, Start, Duration, Streamer, Fps;
+            public int Freezes, Incidents, Crashes;
+            public bool Current, Empty;
         }
 
         /// <summary>The last sessions from sessions.csv (newest first), plus the one being recorded.</summary>
@@ -335,43 +453,90 @@ namespace VRPerformanceLogger
             string file = Path.Combine(core.DataDir, "sessions.csv");
             DateTime stamp = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue;
             string cur = core.CurrentSession != null ? core.CurrentSession.Id : null;
-            if (!force && stamp == sessionsStamp && cur == sessionsCurrent) return;
+            if (!force && stamp == sessionsStamp && cur == sessionsCurrent) { if (cur != null) sessions.Invalidate(); return; }
             sessionsStamp = stamp;
             sessionsCurrent = cur;
-            var rows = new List<ListViewItem>();
-            if (core.CurrentSession != null)
-            {
-                var s = core.CurrentSession;
-                var it = new ListViewItem(new[] { s.Start.ToString("yyyy-MM-dd HH:mm"), Texts.T("app.recording"), core.Streamer != null ? core.Streamer.Name : "", "", s.Incidents.ToString(), s.Crashes.ToString() });
-                it.Tag = s.Id;
-                it.Font = new Font(sessions.Font, FontStyle.Bold);
-                rows.Add(it);
-            }
+            var rows = new List<SessionRow>();
+            if (core.CurrentSession != null) rows.Add(new SessionRow { Id = core.CurrentSession.Id, Current = true });
             foreach (var r in SessionIndex.Read(file).Take(200))
             {
                 Func<string, string> g = k => { string v; return r.TryGetValue(k, out v) ? v : ""; };
                 if (g("id") == cur) continue;
                 double min, fps;
+                int n;
                 string start = g("start");
                 DateTime t;
-                if (DateTime.TryParse(start, CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) start = t.ToString("yyyy-MM-dd HH:mm");
-                string dur = double.TryParse(g("duration_min"), NumberStyles.Float, CultureInfo.InvariantCulture, out min)
+                if (DateTime.TryParse(start, CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) start = t.ToString("yyyy-MM-dd  HH:mm");
+                var row = new SessionRow { Id = g("id"), Start = start };
+                row.Duration = double.TryParse(g("duration_min"), NumberStyles.Float, CultureInfo.InvariantCulture, out min)
                     ? ((int)(min / 60)).ToString("0") + " h " + ((int)min % 60).ToString("00") : "";
                 string f = g("vr_fps_mean").Length > 0 ? g("vr_fps_mean") : g("fps_mean");
-                string fpsText = double.TryParse(f, NumberStyles.Float, CultureInfo.InvariantCulture, out fps) ? fps.ToString("0") : "";
+                row.Fps = double.TryParse(f, NumberStyles.Float, CultureInfo.InvariantCulture, out fps) ? fps.ToString("0") + " fps" : "";
                 string sid = g("streamer");
-                string sname = sid.Length == 0 ? "" : Texts.T("app.streamer." + sid);
-                var it = new ListViewItem(new[] { start, dur, sname, fpsText, g("incidents"), g("process_crashes") });
-                it.Tag = g("id");
-                rows.Add(it);
+                row.Streamer = sid.Length == 0 ? "" : Texts.T("app.streamer." + sid);
+                row.Freezes = int.TryParse(g("freeze_suspects"), out n) ? n : 0;
+                row.Incidents = int.TryParse(g("incidents"), out n) ? n : 0;
+                row.Crashes = int.TryParse(g("process_crashes"), out n) ? n : 0;
+                rows.Add(row);
             }
-            string selected = sessions.SelectedItems.Count == 1 ? sessions.SelectedItems[0].Tag as string : null;
+            if (rows.Count == 0) rows.Add(new SessionRow { Empty = true });
+            string selected = sessions.SelectedItem is SessionRow ? ((SessionRow)sessions.SelectedItem).Id : null;
             sessions.BeginUpdate();
             sessions.Items.Clear();
-            sessions.Items.AddRange(rows.ToArray());
-            foreach (ListViewItem it in sessions.Items) if (selected != null && (it.Tag as string) == selected) it.Selected = true;
-            if (sessions.Items.Count == 0) sessions.Items.Add(new ListViewItem(Texts.T("app.sessions.none")) { ForeColor = SystemColors.GrayText });
+            foreach (var r in rows) { int i = sessions.Items.Add(r); if (selected != null && r.Id == selected) sessions.SelectedIndex = i; }
             sessions.EndUpdate();
+        }
+
+        void DrawSession(object sender, DrawItemEventArgs e)
+        {
+            var g = e.Graphics;
+            using (var bg = new SolidBrush(T.Bg)) g.FillRectangle(bg, e.Bounds);
+            if (e.Index < 0 || e.Index >= sessions.Items.Count) return;
+            var r = (SessionRow)sessions.Items[e.Index];
+            var box = new RectangleF(e.Bounds.X, e.Bounds.Y, e.Bounds.Width - D(4), e.Bounds.Height - D(6));
+            if (r.Empty)
+            {
+                Theme.DrawText(g, Texts.T("app.sessions.none"), T.Body, T.Text2, Rectangle.Round(box), TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+                return;
+            }
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            Theme.FillRound(g, sel ? T.CardHover : T.Card, box, D(10));
+            Theme.DrawRound(g, sel ? T.Accent : T.Border, box, D(10));
+            var s = core.CurrentSession;
+            string start = r.Start, dur = r.Duration, streamer = r.Streamer, fps = r.Fps;
+            if (r.Current && s != null)
+            {
+                start = s.Start.ToString("yyyy-MM-dd  HH:mm");
+                var d = DateTime.Now - s.Start;
+                dur = ((int)d.TotalHours).ToString("0") + " h " + d.Minutes.ToString("00");
+                streamer = core.Streamer != null ? core.Streamer.Name : "";
+                fps = "";
+            }
+            int x = (int)box.X + D(14), y = (int)box.Y, h = (int)box.Height, w = (int)box.Width;
+            var vc = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            Theme.DrawText(g, start, T.Body, T.Text, new Rectangle(x, y, D(150), h), vc);
+            Theme.DrawText(g, dur, T.Body, T.Text2, new Rectangle(x + D(160), y, D(80), h), vc);
+            Theme.DrawText(g, streamer, T.Body, T.Text2, new Rectangle(x + D(245), y, D(130), h), vc);
+            Theme.DrawText(g, fps, T.Body, T.Text2, new Rectangle(x + D(380), y, D(70), h), vc);
+            // Badge: what matters most first.
+            string badge; Color c;
+            if (r.Current) { badge = Texts.T("app.recording"); c = T.Accent; }
+            else if (r.Crashes > 0) { badge = Texts.T("app.badge.crashes", "n", r.Crashes); c = T.Bad; }
+            else if (r.Freezes > 0) { badge = Texts.T("app.badge.freezes", "n", r.Freezes); c = T.Warn; }
+            else if (r.Incidents > 0) { badge = Texts.T("app.badge.incidents", "n", r.Incidents); c = T.Warn; }
+            else { badge = Texts.T("app.badge.clean"); c = T.Good; }
+            var bs = TextRenderer.MeasureText(g, badge, T.Small, Size.Empty, TextFormatFlags.NoPadding);
+            var br = new RectangleF(box.Right - bs.Width - D(36), y + h / 2 - D(11), bs.Width + D(16), D(22));
+            Theme.FillRound(g, Theme.Mix(sel ? T.CardHover : T.Card, c, T.Dark ? 0.18 : 0.14), br, D(6));
+            Theme.DrawText(g, badge, T.Small, c, Rectangle.Round(br), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
+            using (var f = new Font(T.IconFont, 8f))
+                Theme.DrawText(g, "\uE76C", f, T.Text3, new Rectangle((int)box.Right - D(22), y, D(16), h), TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        }
+
+        void OpenSelected()
+        {
+            var r = sessions.SelectedItem as SessionRow;
+            if (r != null && !r.Empty) tray.OpenViewer(true, r.Id);
         }
 
         public void ShowFront()
@@ -387,16 +552,44 @@ namespace VRPerformanceLogger
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // The close button hides the window; the logger keeps recording from the notification area.
-            if (e.CloseReason == CloseReason.UserClosing && !tray.Quitting)
-            {
-                e.Cancel = true;
-                Hide();
-                tray.HiddenOnce();
-                return;
-            }
+            // Closing frees the window (no memory or timer while it is not shown); the logger keeps recording from the
+            // notification area, and the tray builds the window again when it is opened.
+            if (e.CloseReason == CloseReason.UserClosing && !tray.Quitting) tray.HiddenOnce();
             timer.Stop();
             base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                timer.Dispose();
+                tips.Dispose();
+                foreach (var f in new[] { T.Body, T.Small, T.Title, T.Value, T.Brand }) f.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>A panel drawn as a rounded card; its child controls use the card colour.</summary>
+    internal sealed class CardPanel : Panel
+    {
+        readonly Theme T;
+
+        public CardPanel(Theme t)
+        {
+            T = t;
+            BackColor = t.Card;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            float s = DeviceDpi / 96f;
+            e.Graphics.Clear(T.Bg);
+            var r = new RectangleF(0, 0, Width - 1, Height - 1);
+            Theme.FillRound(e.Graphics, T.Card, r, 14 * s);
+            Theme.DrawRound(e.Graphics, T.Border, r, 14 * s);
         }
     }
 

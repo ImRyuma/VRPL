@@ -271,10 +271,16 @@ namespace VRPerformanceLogger
             {
                 try
                 {
-                    using (var bmp = new Bitmap(window.Width, window.Height))
+                    // Both pages: <file>.png (live) and <file>-settings.png.
+                    for (int page = 0; page < 2; page++)
                     {
-                        window.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
-                        bmp.Save(ShotFile, System.Drawing.Imaging.ImageFormat.Png);
+                        window.ShowPage(page == 1);
+                        window.Refresh();
+                        using (var bmp = new Bitmap(window.Width, window.Height))
+                        {
+                            window.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(page == 0 ? ShotFile : Path.ChangeExtension(ShotFile, null) + "-settings.png", System.Drawing.Imaging.ImageFormat.Png);
+                        }
                     }
                 }
                 catch (Exception ex) { Log.Error("window picture failed", ex); }

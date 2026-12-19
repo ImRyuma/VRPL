@@ -93,6 +93,11 @@ namespace VRPerformanceLogger
         public volatile string CurrentSessionDir;
         public volatile bool StopRequested;
         public DateTime LastIncidentLocal = DateTime.MinValue;
+        /// <summary>The last second's values while recording (a copy, for the window's live tiles), else null.</summary>
+        public volatile Dictionary<string, double> LastRow;
+        /// <summary>The last freeze alert of this run: when, and its message (cause first).</summary>
+        public volatile string LastFreezeText;
+        public DateTime LastFreezeLocal = DateTime.MinValue;
 
         public Core(Config cfg)
         {
@@ -403,6 +408,7 @@ namespace VRPerformanceLogger
                     DateTime rowStart;
                     WriteAggregated(session, agg.Add(now, row, out rowStart));
                     Detect(row);
+                    LastRow = new Dictionary<string, double>(row);
                     if ((utc - lastProcListUtc).TotalMinutes >= 5)
                     {
                         lastProcListUtc = utc;
@@ -506,6 +512,7 @@ namespace VRPerformanceLogger
             {
                 Log.Error("session start failed", ex);
                 session = null;
+                LastRow = null;
                 CurrentSessionDir = null;
             }
         }
@@ -527,6 +534,7 @@ namespace VRPerformanceLogger
             }
             try { string p; s.StaticJson = CollectStatic(s.MidSession, out p); } catch { }
             session = null;
+            LastRow = null;
             CurrentSessionDir = null;
             try { s.Close(now, reason, DataDir, quick); }
             catch (Exception ex) { Log.Error("session close failed", ex); }
@@ -756,6 +764,8 @@ namespace VRPerformanceLogger
                              "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
                              "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual);
                         if (session != null) session.FreezeSuspects++;
+                        LastFreezeLocal = DateTime.Now;
+                        LastFreezeText = f.Value;
                         QueueIncident("freeze_suspect", Json.Obj("why", f.Value, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss,
                                                                  "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "gpu_util", gpuUtil,
                                                                  "enc_ms", enc), 5);

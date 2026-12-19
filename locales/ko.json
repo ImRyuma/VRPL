@@ -152,5 +152,16 @@
   "viewer.series.vrchat_gpu": "VRChat GPU",
   "viewer.series.vrc_avatar_loads": "불러온 아바타",
   "viewer.series.vrc_avatar_dl_mb": "다운로드한 아바타",
-  "viewer.series.vrc_err": "VRChat 오류"
+  "viewer.series.vrc_err": "VRChat 오류",
+  "app.nav.live": "실시간",
+  "app.nav.viewer": "세션 뷰어",
+  "app.nav.folder": "세션 폴더",
+  "app.sessions.title": "최근 세션",
+  "app.mark.short": "문제 표시",
+  "app.freeze.last": "{time} 프리즈",
+  "app.badge.clean": "문제 없음",
+  "app.badge.freezes": "프리즈 {n}회",
+  "app.badge.crashes": "크래시 {n}회",
+  "app.badge.incidents": "문제 {n}건",
+  "app.data.folder": "데이터 폴더"
 }
