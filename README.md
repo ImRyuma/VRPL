@@ -255,18 +255,6 @@ nothing is ever sent to a streamer.
 This program will not transfer any information to other networked systems unless specifically requested by the user or
 the person installing or operating it.
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org) (application in progress: releases up to 2.2.1 are not signed).
-
-- Committers and reviewers: [ImRyuma](https://github.com/ImRyuma)
-- Approvers: [ImRyuma](https://github.com/ImRyuma)
-
-Release files are built and signed by the `Build and sign` GitHub Actions workflow (`.github/workflows/release.yml`) on
-GitHub's own runners, from this repository's sources only; each signing request is approved by hand. Privacy: see
-[Privacy](#privacy).
-
 ## Repository layout
 
 ```
@@ -303,7 +291,7 @@ SHA-256 in NewLink's `tools/vrpl.json`, puts it next to `NewLink.exe` (`logger\`
   (`Local\VRPerformanceLogger.*`) stay the same, so a standalone install and NewLink's bundle are the same program and
   share sessions.
 - To ship a VRPL change in NewLink: release VRPL (`tools/package.ps1`, then a GitHub release `v<version>` with the
-  installer and the portable zip; the `Build and sign` workflow makes them, signed once SignPath is set up), then bump `tools/vrpl.json` in NewLink (version and the zip's SHA-256) in a NewLink
+  installer and the portable zip, or the `Build and sign` workflow's `release-<version>` artifact), then bump `tools/vrpl.json` in NewLink (version and the zip's SHA-256) in a NewLink
   pull request.
 
 ## License
