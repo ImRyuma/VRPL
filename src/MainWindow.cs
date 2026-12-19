@@ -76,7 +76,7 @@ namespace VRPerformanceLogger
         Dictionary<string, double> shownRow;
         bool loading;
         DateTime sessionsStamp = DateTime.MinValue;
-        string sessionsCurrent;
+        string sessionsCurrent, currentMinute;
 
         static readonly string[] StreamerIds = { "auto", "newlink", "pico", "alvr", "vd", "steamlink", "none" };
 
@@ -101,10 +101,10 @@ namespace VRPerformanceLogger
             navQuit = new NavItem(T) { Glyph = "\uE7E8" };
             status = new StatusCard(T);
             markBtn = new FlatButton(T) { Primary = true, Glyph = "\uE7C1", Surface = T.Card };
-            fpsTile = new Tile(T) { Line = T.Accent, Unit = "fps" };
-            gpuTile = new Tile(T) { Line = T.Accent2, Unit = "%", Format = "0" };
-            encTile = new Tile(T) { Line = Color.FromArgb(0x5f, 0xd4, 0xcf), Unit = "ms", Format = "0.0" };
-            pingTile = new Tile(T) { Line = T.Warn, Unit = "ms", Format = "0" };
+            fpsTile = new Tile(T) { Unit = "fps" };
+            gpuTile = new Tile(T) { Unit = "%", Format = "0" };
+            encTile = new Tile(T) { Unit = "ms" };
+            pingTile = new Tile(T) { Unit = "ms", Format = "0" };
             freeze = new Banner(T) { Visible = false };
             settingsCard = new CardPanel(T);
             sampleBox = new Stepper(T);
@@ -271,7 +271,7 @@ namespace VRPerformanceLogger
             markBtn.SetBounds(pad + w - bs.Width - D(16), y + (D(72) - bs.Height) / 2, bs.Width, bs.Height);
             markBtn.BringToFront();
             y += D(72) + gap;
-            int tw = (w - 3 * gap) / 4, th = D(96);
+            int tw = (w - 3 * gap) / 4, th = D(70);
             var tiles = new[] { fpsTile, gpuTile, encTile, pingTile };
             for (int i = 0; i < 4; i++) tiles[i].SetBounds(pad + i * (tw + gap), y, tw, th);
             y += th + gap;
@@ -395,12 +395,13 @@ namespace VRPerformanceLogger
             var s = core.CurrentSession;
             var st = core.Streamer;
             bool incident = (DateTime.Now - core.LastIncidentLocal).TotalMinutes < 10;
-            status.Dot = s == null ? T.Text3 : incident ? T.Warn : T.Good;
-            if (s == null) status.Title = Texts.T("app.state.waiting");
+            Color dot = s == null ? T.Text3 : incident ? T.Warn : T.Good;
+            string title;
+            if (s == null) title = Texts.T("app.state.waiting");
             else
             {
                 var d = DateTime.Now - s.Start;
-                status.Title = Texts.T("app.state.recording", "time", ((int)d.TotalHours).ToString("0") + ":" + d.Minutes.ToString("00") + ":" + d.Seconds.ToString("00"));
+                title = Texts.T("app.state.recording", "time", ((int)d.TotalHours).ToString("0") + ":" + d.Minutes.ToString("00") + ":" + d.Seconds.ToString("00"));
             }
             var parts = new List<string>();
             string sname = st == null || st.Id == "none" ? Texts.T("app.streamer.none") : st.Name;
@@ -410,8 +411,12 @@ namespace VRPerformanceLogger
             else if (s == null) parts.Add(Texts.T("app.detail.steamvr_off"));
             if (s != null && s.Worlds.Count > 0) parts.Add(s.Worlds[s.Worlds.Count - 1]);
             if (s != null && s.Incidents > 0) parts.Add(Texts.T("app.detail.incidents", "n", s.Incidents));
-            status.Detail = string.Join("  ·  ", parts);
-            status.Invalidate();
+            string detail = string.Join("  ·  ", parts);
+            if (detail != status.Detail || title != status.Title || dot != status.Dot)
+            {
+                status.Title = title; status.Detail = detail; status.Dot = dot;
+                status.Invalidate();
+            }
 
             // Live values: one point per second while recording.
             var row = core.LastRow;
@@ -428,9 +433,8 @@ namespace VRPerformanceLogger
             bool showFreeze = s != null && core.LastFreezeText != null && core.LastFreezeLocal >= s.Start;
             if (showFreeze)
             {
-                freeze.Head = Texts.T("app.freeze.last", "time", core.LastFreezeLocal.ToString("HH:mm:ss"));
-                freeze.Body = core.LastFreezeText;
-                freeze.Invalidate();
+                string head = Texts.T("app.freeze.last", "time", core.LastFreezeLocal.ToString("HH:mm:ss"));
+                if (head != freeze.Head || core.LastFreezeText != freeze.Body) { freeze.Head = head; freeze.Body = core.LastFreezeText; freeze.Invalidate(); }
             }
             if (freeze.Visible != showFreeze) { freeze.Visible = showFreeze; live.PerformLayout(); }
 
@@ -453,7 +457,13 @@ namespace VRPerformanceLogger
             string file = Path.Combine(core.DataDir, "sessions.csv");
             DateTime stamp = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue;
             string cur = core.CurrentSession != null ? core.CurrentSession.Id : null;
-            if (!force && stamp == sessionsStamp && cur == sessionsCurrent) { if (cur != null) sessions.Invalidate(); return; }
+            if (!force && stamp == sessionsStamp && cur == sessionsCurrent)
+            {
+                // The session being recorded is the first row; its duration changes once a minute.
+                string minute = core.CurrentSession != null ? ((int)(DateTime.Now - core.CurrentSession.Start).TotalMinutes).ToString() : null;
+                if (minute != currentMinute && sessions.Items.Count > 0) { currentMinute = minute; sessions.Invalidate(sessions.GetItemRectangle(0)); }
+                return;
+            }
             sessionsStamp = stamp;
             sessionsCurrent = cur;
             var rows = new List<SessionRow>();

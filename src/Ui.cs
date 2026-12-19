@@ -244,26 +244,25 @@ namespace VRPerformanceLogger
         }
     }
 
-    /// <summary>One live value: name, number, unit and the last minute as a small curve.</summary>
+    /// <summary>One live value: name, number and unit.</summary>
     internal sealed class Tile : Drawn
     {
-        public string Title = "", Unit = "";
-        public Color Line;
-        readonly float[] history = new float[60];
-        int count, head;
+        public string Title = "", Unit = "", Format = "0.0";
         double value = double.NaN;
-        public string Format = "0.0";
 
         public Tile(Theme t) : base(t) { }
 
+        /// <summary>Repaints only when the shown text changes.</summary>
         public void Push(double v)
         {
+            if (Shown(v) == Shown(value)) { value = v; return; }
             value = v;
-            if (!double.IsNaN(v)) { history[head] = (float)v; head = (head + 1) % history.Length; if (count < history.Length) count++; }
             Invalidate();
         }
 
-        public void Clear() { value = double.NaN; count = 0; head = 0; Invalidate(); }
+        public void Clear() { Push(double.NaN); }
+
+        string Shown(double v) { return double.IsNaN(v) ? "–" : v.ToString(Format); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -274,26 +273,11 @@ namespace VRPerformanceLogger
             Theme.DrawRound(g, T.Border, r, D(12));
             int pad = D(12);
             Theme.DrawText(g, Title, T.Small, T.Text2, new Rectangle(pad, D(9), Width - 2 * pad, D(18)), TextFormatFlags.EndEllipsis);
-            string v = double.IsNaN(value) ? "–" : value.ToString(Format);
+            string v = Shown(value);
             var vs = TextRenderer.MeasureText(g, v, T.Value, Size.Empty, TextFormatFlags.NoPadding);
-            Theme.DrawText(g, v, T.Value, T.Text, new Rectangle(pad, D(26), Width, D(28)), TextFormatFlags.NoPadding);
+            Theme.DrawText(g, v, T.Value, T.Text, new Rectangle(pad, D(28), Width, D(28)), TextFormatFlags.NoPadding);
             if (!double.IsNaN(value))
-                Theme.DrawText(g, Unit, T.Small, T.Text3, new Rectangle(pad + vs.Width + D(3), D(34), Width, D(18)), TextFormatFlags.NoPadding);
-            if (count < 2) return;
-            // The curve uses its own range so small changes stay visible; a flat line sits in the middle.
-            float min = float.MaxValue, max = float.MinValue;
-            for (int i = 0; i < count; i++) { float x = history[(head - count + i + history.Length) % history.Length]; min = Math.Min(min, x); max = Math.Max(max, x); }
-            float top = D(58), h = Height - top - D(10), w = Width - 2 * pad;
-            if (h < 4) return;
-            var pts = new PointF[count];
-            for (int i = 0; i < count; i++)
-            {
-                float x = history[(head - count + i + history.Length) % history.Length];
-                float y = max - min < 1e-6 ? 0.5f : (x - min) / (max - min);
-                pts[i] = new PointF(pad + w * i / (history.Length - 1), top + h - y * h);
-            }
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var pen = new Pen(Line, 1.6f * S)) g.DrawLines(pen, pts);
+                Theme.DrawText(g, Unit, T.Small, T.Text3, new Rectangle(pad + vs.Width + D(3), D(36), Width, D(18)), TextFormatFlags.NoPadding);
         }
     }
 
