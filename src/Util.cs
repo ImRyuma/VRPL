@@ -354,7 +354,15 @@ namespace VRPerformanceLogger
             lock (buckets)
             {
                 Bucket b;
-                if (!buckets.TryGetValue(key, out b)) { b = new Bucket { WindowStart = nowMs }; buckets[key] = b; }
+                if (!buckets.TryGetValue(key, out b))
+                {
+                    // Keys come from log text: over days of tray uptime, forget the idle ones that owe no count.
+                    if (buckets.Count >= 1000)
+                        foreach (var k in buckets.Where(kv => nowMs - kv.Value.WindowStart >= 120000 && kv.Value.Suppressed == 0).Select(kv => kv.Key).ToList())
+                            buckets.Remove(k);
+                    b = new Bucket { WindowStart = nowMs };
+                    buckets[key] = b;
+                }
                 if (nowMs - b.WindowStart >= 60000) { b.WindowStart = nowMs; b.Count = 0; }
                 if (b.Count < perMinute)
                 {
