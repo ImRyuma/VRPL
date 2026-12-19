@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Cambio di impostazioni",
   "viewer.marker.world": "Cambio di mondo",
   "viewer.marker.session": "Inizio/fine registrazione",
+  "viewer.marker.avatar": "Avatar sospettato di un crash",
   "viewer.series.drv_fps_min": "Frame rate del PC (secondo peggiore)",
   "viewer.series.hmd_app_fps": "Frame rate del runtime del visore",
   "viewer.series.hmd_stale": "Frame vecchi (visore)",

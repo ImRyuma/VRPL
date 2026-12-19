@@ -248,9 +248,18 @@ seconds less than 5 s apart belong to the same freeze.
   or the GPU load jumps to 98 % or more. The encoder then waits for the GPU and the stream throughput falls: these are
   listed as consequences, and the next 5 seconds stay part of the same freeze.
 - **Encoder stall**: the encode time triples to 40 ms or more while the GPU is fine.
-- **Wi-Fi or headset**: 3 pings or more lost in one second, or pose updates stalled for 250 ms or more.
+- **Wi-Fi or headset**: 2 pings lost in one second (each waits 500 ms: the whole second without an answer), or pose
+  updates stalled for 250 ms or more.
 - **Network**: the stream throughput falls under a fifth of its usual level with none of the above.
 - **Freeze**: the frame rate (the streamer's, else SteamVR's) falls from 30 or more to under 5 with none of the above.
+
+When VRChat crashes, or closes without writing its quit line (killed after a freeze), an `avatar_suspect` event (viewer
+marker "Avatar suspected of a crash") names the avatars VRChat loaded in the 2 minutes before: first the one it was still
+building when it stopped, then the most recent. Each comes with its author, the player wearing it, its download size and
+what VRChat counted in it (particle systems, audio sources, colliders; VRChat does not log triangles). The event also
+lists the avatar changes of the last 30 s, since an avatar already in memory is not unpacked again. It is a lead, not a
+proof: the figures are matched to avatars by the order of VRChat's log lines, which was right about 9 times in 10 on
+real logs.
 
 `sessions.csv` written by version 1.x gets the new columns added to its header the first time 2.0 appends a session.
 Sessions recorded by 1.x open in the viewer as before (their summary reads NewLink's settings from SteamVR's).
@@ -258,7 +267,9 @@ Sessions recorded by 1.x open in the viewer as before (their summary reads NewLi
 ## Privacy
 
 Everything stays in the data folder. VRChat lines that carry other players' names or IDs, and the headset serial, are
-kept out of the raw logs and events, and so are the PICO Connect lines that carry account, PC or device ids. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
+kept out of the raw logs and events, and so are the PICO Connect lines that carry account, PC or device ids. The one
+exception is the avatar report after a VRChat crash, which names the avatars' authors and the players who wore them, so
+that you can block or report a crasher. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
 nothing is ever sent to a streamer.
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or

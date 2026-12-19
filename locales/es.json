@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Cambio de ajustes",
   "viewer.marker.world": "Cambio de mundo",
   "viewer.marker.session": "Inicio/fin de grabación",
+  "viewer.marker.avatar": "Avatar sospechoso de un cierre",
   "viewer.series.drv_fps_min": "Fotogramas por segundo del PC (peor segundo)",
   "viewer.series.hmd_app_fps": "Fotogramas por segundo del runtime del visor",
   "viewer.series.hmd_stale": "Fotogramas obsoletos (visor)",

@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Changement de réglages",
   "viewer.marker.world": "Changement de monde",
   "viewer.marker.session": "Début/fin d'enregistrement",
+  "viewer.marker.avatar": "Avatar suspecté d'un crash",
   "viewer.series.drv_fps_min": "Images/s PC (pire seconde)",
   "viewer.series.hmd_app_fps": "Images/s du runtime casque",
   "viewer.series.hmd_stale": "Images répétées (casque)",

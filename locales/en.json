@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Settings change",
   "viewer.marker.world": "World change",
   "viewer.marker.session": "Recording start/end",
+  "viewer.marker.avatar": "Avatar suspected of a crash",
   "viewer.series.drv_fps_min": "PC frame rate (worst second)",
   "viewer.series.hmd_app_fps": "Headset runtime frame rate",
   "viewer.series.hmd_stale": "Stale frames (headset)",

@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Изменение настроек",
   "viewer.marker.world": "Смена мира",
   "viewer.marker.session": "Начало/конец записи",
+  "viewer.marker.avatar": "Аватар, подозреваемый в вылете",
   "viewer.series.drv_fps_min": "Частота кадров ПК (худшая секунда)",
   "viewer.series.hmd_app_fps": "Частота кадров рантайма шлема",
   "viewer.series.hmd_stale": "Устаревшие кадры (шлем)",

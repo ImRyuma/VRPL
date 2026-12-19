@@ -755,6 +755,27 @@ namespace VRPerformanceLogger
                   && Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] Starting download of Avatar @ 10 MB, 0 still queued."));
             Parsers.VrChat(vrcLog, "2026.12.18 21:30:00 Debug      -  VRCApplication: HandleApplicationQuit at 241.401");
             Check(o, "VRChat quit line gives an event", core.DrainEventsForTest().Any(e => e.Contains("\"kind\":\"quit\"")));
+            // VRChat crash: the avatar still being built when it stopped comes first, with its author and who wore it
+            foreach (string l in new[] {
+                "2026.12.18 22:00:00 Debug      -  [Behaviour] Switching Someone to avatar Fox",
+                "2026.12.18 22:00:01 Debug      -  [AssetBundleDownloadManager] Starting download of Avatar @ 117 MB, 0 still queued.",
+                "2026.12.18 22:00:02 Debug      -  [AssetBundleDownloadManager] [112] Unpacking Avatar (Fox by Maker)",
+                "2026.12.18 22:00:04 Debug      -  [Behaviour] Avatar has 1 colliders. These will add an additional performance cost when active and no mirrors/cameras are active.",
+                "2026.12.18 22:00:04 Debug      -  [Behaviour] CacheComponents: ParticleSystems 9, AudioSources 7",
+                "2026.12.18 22:00:04 Debug      -  [Behaviour] Avatar is Ready, Initializing",
+                "2026.12.18 22:00:30 Debug      -  [Behaviour] Switching Other to avatar Crasher (by me)",
+                "2026.12.18 22:00:31 Debug      -  [AssetBundleDownloadManager] [113] Unpacking Avatar (Crasher (by me) by Bad Maker)",
+                "2026.12.18 22:00:32 Debug      -  [Behaviour] Loading avatar for Joiner",   // a stand-in: its figures are not the crasher's
+                "2026.12.18 22:00:32 Debug      -  [Behaviour] CacheComponents: ParticleSystems 1, AudioSources 0" })
+                Parsers.VrChat(vrcLog, l);
+            Drain(core);
+            core.DrainEventsForTest();
+            string rep = Parsers.ReportAvatarSuspects(new DateTime(2026, 12, 18, 22, 0, 35), "crashed: test");
+            Check(o, "VRChat crash names the avatar still being built, its author and wearer, then the others",
+                  rep != null && rep.StartsWith("Avatar \"Crasher (by me)\" by Bad Maker, worn by Other, loaded 4 s before (still being built)")
+                  && rep.Contains("\"Fox\" by Maker, worn by Someone, loaded 33 s before (117 MB, 9 particle systems, 7 audio sources, 1 colliders)")
+                  && core.DrainEventsForTest().Any(e => e.Contains("\"kind\":\"avatar_suspect\"") && e.Contains("\"wearer\":\"Other\"")), rep);
+            Check(o, "VRChat closing cleanly is told apart from a crash", Parsers.VrChatQuitSince(new DateTime(2026, 12, 18, 21, 29, 0)));
 
             // Freeze causes (values of a real GPU freeze: the game's GPU time and the GPU load jump, the encoder and the stream follow)
             var gpuF = Core.FreezeCause(8, 22, 14.85, 60, 0, double.NaN, 133, 16, 135, 100, 38, 149, 9, false);
@@ -770,6 +791,9 @@ namespace VRPerformanceLogger
             Check(o, "a throughput drop alone is a network freeze", netF != null && netF.Value.Key == "network" && netF.Value.Value.StartsWith("Network: stream throughput fell"),
                   netF == null ? "null" : netF.Value.Value);
             Check(o, "a steady second is no freeze", Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 9, 9, false) == null);
+            var wifiF = Core.FreezeCause(30, 30, 5, 80, 2, double.NaN, 12, 12, 15, 40, 40, 9, 9, false);
+            Check(o, "a second without ping answers (2 lost at 500 ms) is a Wi-Fi or headset freeze", wifiF != null && wifiF.Value.Key == "headset",
+                  wifiF == null ? "null" : wifiF.Value.Value);
             var hitchF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 16, 16, 459, 40, 40, 9, 9, false);
             Check(o, "one very slow GPU frame is a GPU stutter", hitchF != null && hitchF.Value.Key == "gpu"
                   && hitchF.Value.Value == "GPU overload: one frame took 459 ms on the GPU (usually 16 ms)", hitchF == null ? "null" : hitchF.Value.Value);

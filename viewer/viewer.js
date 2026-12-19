@@ -45,6 +45,7 @@
     ["freeze", (e) => e.kind === "freeze_suspect", "#f5a524"],
     ["incident", (e) => e.kind === "incident", "#8e4ec6"],
     ["crash", (e) => e.src === "process" && e.kind === "exit" && e.lvl === "error", "#a10f2b"],
+    ["avatar", (e) => e.src === "vrchat" && e.kind === "avatar_suspect", "#d6409f"],
     ["settings", (e) => e.src === "settings" || e.kind === "encoder_config" || (e.src === "logger" && e.kind === "streamer"), "#0091ff"],
     ["world", (e) => e.src === "vrchat" && e.kind === "world", "#3e9b4f"],
     ["session", (e) => e.src === "logger" && (e.kind === "session_start" || e.kind === "session_end"), "#5b6b84"],

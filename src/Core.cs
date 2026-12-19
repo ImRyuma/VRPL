@@ -650,7 +650,17 @@ namespace VRPerformanceLogger
             if (stopping) return;
             if (crash && session != null) session.Crashes++;
             string key = name.ToLowerInvariant();
-            if (key == "vrchat" && main) lock (state) state.Remove("vrc_players");
+            if (key == "vrchat" && main)
+            {
+                lock (state) state.Remove("vrc_players");
+                DateTime exitAt = DateTime.Now;
+                // A crash, or a close without VRChat's quit line (killed after a freeze): which avatar was loading? Its last log lines are read first.
+                if (crash || !Parsers.VrChatQuitSince(exitAt.AddSeconds(-120)))
+                {
+                    string how = crash ? "crashed: " + ExitCodes.Describe(code) : "closed without quitting";
+                    After(3, () => Parsers.ReportAvatarSuspects(exitAt, how));
+                }
+            }
             var st = streamer;
             bool streamerProc = st != null && st.KeyProcesses.Contains(key);
             if (!(KeyProcs.Contains(key) || streamerProc) || (!main && !crash)) return;
@@ -812,7 +822,8 @@ namespace VRPerformanceLogger
             if (gpuWhy != null && gpuUtil >= 98 && !gpuWhy.StartsWith("GPU load")) gpuWhy += ", GPU at " + Fmt.Num(Math.Round(gpuUtil)) + " %";
             if (!double.IsNaN(encUsual) && enc >= 40 && enc >= 3 * encUsual)
                 encWhy = "encoding slowed from " + Fmt.Num(Math.Round(encUsual)) + " to " + Fmt.Num(Math.Round(enc)) + " ms per frame";
-            if (loss >= 3) headsetWhy = "headset missed " + Fmt.Num(loss) + " pings in one second";
+            // A lost ping waits 500 ms: 2 lost in one second is the whole second without an answer.
+            if (loss >= 2) headsetWhy = "headset missed " + Fmt.Num(loss) + " pings in one second";
             if (gap >= 250) headsetWhy = (headsetWhy != null ? headsetWhy + ", " : "") + "headset pose updates stalled for " + Fmt.Num(gap) + " ms";
             // A throughput or frame rate drop alone must be deep to count as a freeze; once a cause is found, halving is enough
             // to list it as a consequence.

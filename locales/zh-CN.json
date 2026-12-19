@@ -75,6 +75,7 @@
   "viewer.marker.settings": "设置更改",
   "viewer.marker.world": "世界切换",
   "viewer.marker.session": "记录开始/结束",
+  "viewer.marker.avatar": "疑似导致崩溃的模型",
   "viewer.series.drv_fps_min": "PC 帧率（最差一秒）",
   "viewer.series.hmd_app_fps": "头显运行时帧率",
   "viewer.series.hmd_stale": "过期帧（头显）",

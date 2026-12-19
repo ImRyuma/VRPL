@@ -75,6 +75,7 @@
   "viewer.marker.settings": "設定変更",
   "viewer.marker.world": "ワールド変更",
   "viewer.marker.session": "記録の開始/終了",
+  "viewer.marker.avatar": "クラッシュの原因と疑われるアバター",
   "viewer.series.drv_fps_min": "PC フレームレート（最低の 1 秒）",
   "viewer.series.hmd_app_fps": "ヘッドセットランタイムのフレームレート",
   "viewer.series.hmd_stale": "古いフレーム（ヘッドセット）",

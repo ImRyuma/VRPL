@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Einstellungsänderung",
   "viewer.marker.world": "Weltwechsel",
   "viewer.marker.session": "Aufzeichnung Start/Ende",
+  "viewer.marker.avatar": "Avatar unter Absturzverdacht",
   "viewer.series.drv_fps_min": "PC-Bildrate (schlechteste Sekunde)",
   "viewer.series.hmd_app_fps": "Headset-Runtime-Bildrate",
   "viewer.series.hmd_stale": "Veraltete Frames (Headset)",

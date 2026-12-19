@@ -75,6 +75,7 @@
   "viewer.marker.settings": "Mudança de configurações",
   "viewer.marker.world": "Mudança de mundo",
   "viewer.marker.session": "Início/fim da gravação",
+  "viewer.marker.avatar": "Avatar suspeito de causar uma falha",
   "viewer.series.drv_fps_min": "Taxa de quadros do PC (pior segundo)",
   "viewer.series.hmd_app_fps": "Taxa de quadros do runtime do headset",
   "viewer.series.hmd_stale": "Quadros repetidos (headset)",

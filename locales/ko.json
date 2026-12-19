@@ -75,6 +75,7 @@
   "viewer.marker.settings": "설정 변경",
   "viewer.marker.world": "월드 변경",
   "viewer.marker.session": "기록 시작/종료",
+  "viewer.marker.avatar": "크래시 원인으로 의심되는 아바타",
   "viewer.series.drv_fps_min": "PC 프레임 레이트 (최악의 1초)",
   "viewer.series.hmd_app_fps": "헤드셋 런타임 프레임 레이트",
   "viewer.series.hmd_stale": "오래된 프레임 (헤드셋)",
