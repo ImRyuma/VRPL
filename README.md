@@ -45,7 +45,7 @@ the GPU, CPU, memory, network and VRChat context to every session.
 - Buttons: open the viewer, mark an issue, open the session folder.
 - The recent sessions (from `sessions.csv`): start, duration, streamer, frame rate, incidents, crashes.
 - Settings, applied at once without cutting the session: streaming program (automatic or a fixed one), measure interval
-  (`sample_sec`), language (Windows' language or English, French, Japanese, Simplified Chinese), start with Windows.
+  (`sample_sec`), language (Windows' language or English, French, German, Spanish, Italian, Brazilian Portuguese, Russian, Japanese, Korean, Simplified Chinese), start with Windows.
   They are saved to `user.ini` in the data folder and win over `config.ini`.
 - When another program starts the logger (`managed_by` in `config.ini`, set by NewLink's bundle), the window does not
   open at start and the "start with Windows" option is left to that program.
@@ -63,13 +63,13 @@ the events around that moment. The summary line shows the streamer and its strea
   world changes; hover for details, click to jump there.
 - Curves with no value in the session are greyed out: the streamer or the hardware does not give that measure (hover
   for the reason).
-- A session being recorded is followed live. Texts in English, French, Japanese and Simplified Chinese.
+- A session being recorded is followed live. Texts in English, French, German, Spanish, Italian, Brazilian Portuguese, Russian, Japanese, Korean and Simplified Chinese.
 
 Nothing runs until the viewer is opened: the logger then starts a small read-only web server on 127.0.0.1 (random
 port, random key in the URL, Host header checked) that stops 15 minutes after the page is closed.
 `VRPerformanceLogger.exe --viewer` opens the viewer without recording (`--no-browser` writes the URL to
 `viewer-standalone.url` in the data folder instead). `--open-viewer` asks the running logger to open its viewer. The
-viewer URL takes `lang=` (en, fr, ja, zh-CN) and `s=<session id>`.
+viewer URL takes `lang=` (en, fr, de, es, it, pt-BR, ru, ja, ko, zh-CN) and `s=<session id>`.
 
 ## Install, build, check
 
@@ -81,8 +81,8 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1      # dist\: install
 ```
 
 The installer (`installer\vrpl.iss`) installs for the current user in `%LOCALAPPDATA%\Programs\VRPerformanceLogger`
-(the folder `install.ps1` uses, so it updates a script install), in English, French or Japanese. It adds a Start menu
-shortcut, optionally a desktop one, and the "start with Windows" value
+(the folder `install.ps1` uses, so it updates a script install), in every language above but Chinese (Inno Setup has
+no official Chinese translation). It adds a Start menu shortcut, optionally a desktop one, and the "start with Windows" value
 (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\VRPerformanceLogger`, the one the window's checkbox sets). Before it
 replaces the files, and before uninstalling, it asks a running logger to close its session and quit (named event
 `Local\VRPerformanceLogger.Stop`, any version). `config.ini` is kept on update. Uninstalling keeps the recorded sessions.
@@ -258,7 +258,7 @@ src\                  the logger (C#, .NET Framework 4.8)
 src\Streamers\        one source per streamer (StreamerSource.cs: the interface and the auto choice)
 src\OpenVrBaseline.cs SteamVR's frame timing through OpenVR
 viewer\               session viewer page, served by the logger
-locales\              viewer, window and tray texts (en, fr, ja, zh-CN)
+locales\              viewer, window and tray texts (10 languages)
 installer\vrpl.iss    installer (Inno Setup 6)
 tools\                package.ps1 (release files in dist\), make-icon.ps1
 assets\               logo (vrpl.ico, logo.svg, logo.png)

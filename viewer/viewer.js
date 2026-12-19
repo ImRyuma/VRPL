@@ -619,11 +619,11 @@
 
   async function start() {
     try { EN = await (await fetch("/locales/en.json")).json(); } catch (_) { EN = {}; }
-    const langs = ["en", "fr", "ja", "zh-CN"];
+    const langs = ["en", "fr", "de", "es", "it", "pt-BR", "ru", "ja", "ko", "zh-CN"];
     const names = {};
     await Promise.all(langs.map(async (l) => { try { names[l] = (await (await fetch("/locales/" + l + ".json")).json())["language.name"] || l; } catch (_) { names[l] = l; } }));
     const nav = (navigator.language || "en").toLowerCase();
-    const auto = nav.startsWith("zh") ? "zh-CN" : langs.includes(nav.split("-")[0]) ? nav.split("-")[0] : "en";
+    const auto = nav.startsWith("zh") ? "zh-CN" : nav.startsWith("pt") ? "pt-BR" : langs.includes(nav.split("-")[0]) ? nav.split("-")[0] : "en";
     // The logger's window passes its language (?lang=) and the session to show (?s=).
     const params = new URLSearchParams(location.search);
     const lang = langs.includes(params.get("lang")) ? params.get("lang") : store.get("lang", auto);

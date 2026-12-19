@@ -41,17 +41,41 @@ CloseApplications=no
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [CustomMessages]
 en.Autostart=Start VR Performance Logger with Windows (it only records while SteamVR runs)
 fr.Autostart=Lancer VR Performance Logger au démarrage de Windows (il n'enregistre que pendant que SteamVR tourne)
+de.Autostart=VR Performance Logger mit Windows starten (zeichnet nur auf, während SteamVR läuft)
+es.Autostart=Iniciar VR Performance Logger con Windows (solo graba mientras SteamVR está en marcha)
+it.Autostart=Avvia VR Performance Logger con Windows (registra solo mentre SteamVR è in esecuzione)
+ptbr.Autostart=Iniciar o VR Performance Logger com o Windows (só grava enquanto o SteamVR está aberto)
+ru.Autostart=Запускать VR Performance Logger вместе с Windows (запись идёт только при запущенном SteamVR)
+ko.Autostart=Windows 시작 시 VR Performance Logger 실행 (SteamVR 실행 중에만 기록합니다)
 ja.Autostart=Windows の起動時に VR Performance Logger を開始する（SteamVR の実行中のみ記録します）
 en.Desktop=Create a desktop shortcut
 fr.Desktop=Créer un raccourci sur le Bureau
+de.Desktop=Desktop-Verknüpfung erstellen
+es.Desktop=Crear un acceso directo en el escritorio
+it.Desktop=Crea un collegamento sul desktop
+ptbr.Desktop=Criar um atalho na área de trabalho
+ru.Desktop=Создать ярлык на рабочем столе
+ko.Desktop=바탕 화면에 바로 가기 만들기
 ja.Desktop=デスクトップにショートカットを作成する
 en.Launch=Start VR Performance Logger
 fr.Launch=Lancer VR Performance Logger
+de.Launch=VR Performance Logger starten
+es.Launch=Iniciar VR Performance Logger
+it.Launch=Avvia VR Performance Logger
+ptbr.Launch=Iniciar o VR Performance Logger
+ru.Launch=Запустить VR Performance Logger
+ko.Launch=VR Performance Logger 실행
 ja.Launch=VR Performance Logger を起動する
 
 [Tasks]

@@ -13,7 +13,7 @@ namespace VRPerformanceLogger
     /// </summary>
     internal static class Texts
     {
-        public static readonly string[] Languages = { "auto", "en", "fr", "ja", "zh-CN" };
+        public static readonly string[] Languages = { "auto", "en", "fr", "de", "es", "it", "pt-BR", "ru", "ja", "ko", "zh-CN" };
         /// <summary>Windows' display language, captured before Main sets the invariant culture.</summary>
         public static CultureInfo SystemUi = CultureInfo.CurrentUICulture;
         static Dictionary<string, string> current = new Dictionary<string, string>(), english = new Dictionary<string, string>();
@@ -25,6 +25,7 @@ namespace VRPerformanceLogger
             if (setting != null && setting != "auto" && Languages.Contains(setting)) return setting;
             string n = SystemUi.Name.ToLowerInvariant();
             if (n.StartsWith("zh")) return "zh-CN";
+            if (n.StartsWith("pt")) return "pt-BR";
             string two = SystemUi.TwoLetterISOLanguageName;
             return Languages.Contains(two) && two != "auto" ? two : "en";
         }

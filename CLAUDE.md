@@ -28,4 +28,4 @@ the window. A running logger locks `bin\VRPerformanceLogger.exe`: rename it befo
 - **No vendor code.** Streamer sources only read logs, settings files and local APIs the streamer offers; never ship
   or load a streamer's binaries.
 - **Privacy.** No serials, IPs, PC names, MAC addresses or tokens in the repository or in samples.
-- **Texts.** Window, tray and viewer texts live in `locales/*.json` (en, fr, ja, zh-CN); add a key to all four.
+- **Texts.** Window, tray and viewer texts live in `locales/*.json` (en, fr, de, es, it, pt-BR, ru, ja, ko, zh-CN: the languages NewLink has); add a key to all ten.

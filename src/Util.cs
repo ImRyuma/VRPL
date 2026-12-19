@@ -263,7 +263,7 @@ namespace VRPerformanceLogger
 
         /// <summary>Who starts and stops the logger: empty when installed on its own, "NewLink" when NewLink bundles it.</summary>
         public string ManagedBy = "";
-        /// <summary>Interface language: auto | en | fr | ja | zh-CN (Texts).</summary>
+        /// <summary>Interface language: auto | en | fr | de | es | it | pt-BR | ru | ja | ko | zh-CN (Texts).</summary>
         public string Language = "auto";
 
         /// <summary>Keys the window changes. They are saved to user.ini in the data folder and win over config.ini.</summary>
