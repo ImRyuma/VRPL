@@ -14,10 +14,10 @@ the GPU, CPU, memory, network and VRChat context to every session.
 - Everything stays on the PC. The session viewer is a local, read-only web page.
 
 <p align="center">
-  <img src="docs/window.png" width="420" alt="The VR Performance Logger window: state, recent sessions and settings">
+  <img src="docs/window.png" width="520" alt="The VR Performance Logger window: recording state, live frame rate, GPU load, encode time and ping, and the recent sessions with their crashes, freezes and incidents">
 </p>
 
-![The session viewer: frame rates, encode time, ping and GPU load over a 48-minute session, with a freeze alert, a user mark and world changes above the chart](docs/viewer.png)
+![The session viewer: frame rates, encode time, ping and GPU load over a 48-minute session; the headset frame rate drops while the GPU is at its peak, and the markers above the chart show world changes, a freeze alert, a user mark and a VRChat crash with its suspected avatar](docs/viewer.png)
 
 <sub>Screenshots made with sample data.</sub>
 
