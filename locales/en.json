@@ -8,7 +8,7 @@
   "viewer.range.5m": "5 min",
   "viewer.range.1m": "1 min",
   "viewer.follow": "Follow live",
-  "viewer.hint": "Wheel: zoom · drag: move · click: pin the cursor · arrows: ±1 s (Shift: ±10 s) · double-click: whole session",
+  "viewer.hint": "Wheel: zoom · drag: move · click: pin the cursor · arrows: ±1 row (Shift: ±10 s) · double-click: whole session",
   "viewer.pinned": "Cursor pinned (click it or Esc to release)",
   "viewer.events.nearby": "Events around the cursor",
   "viewer.events.none": "Nothing within ±15 s",

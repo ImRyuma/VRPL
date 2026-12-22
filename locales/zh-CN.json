@@ -8,7 +8,7 @@
   "viewer.range.5m": "5 分钟",
   "viewer.range.1m": "1 分钟",
   "viewer.follow": "跟随实时",
-  "viewer.hint": "滚轮：缩放 · 拖动：平移 · 单击：固定光标 · 方向键：±1 秒（Shift：±10 秒） · 双击：整个会话",
+  "viewer.hint": "滚轮：缩放 · 拖动：平移 · 单击：固定光标 · 方向键：±1 行（Shift：±10 秒） · 双击：整个会话",
   "viewer.pinned": "光标已固定（单击或按 Esc 释放）",
   "viewer.events.nearby": "光标附近的事件",
   "viewer.events.none": "±15 秒内无事件",

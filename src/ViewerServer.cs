@@ -8,7 +8,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 namespace VRPerformanceLogger
 {
@@ -230,8 +229,9 @@ namespace VRPerformanceLogger
                 {
                     string sj = Path.Combine(d, "session.json");
                     if (File.Exists(sj)) summary = File.ReadAllText(sj, Encoding.UTF8).Trim();
-                    // Cut short (power loss) or read while it is rewritten: one bad file must not break the whole list.
-                    if (summary != "null") new JavaScriptSerializer().DeserializeObject(summary);
+                    // Cut short (power loss) or read while it is rewritten: one bad file must not break the whole list. Every
+                    // version ends the file with its closing brace alone on a line; parsing them all took 200 ms a minute.
+                    if (!summary.StartsWith("{") || !summary.EndsWith("\n}")) summary = "null";
                 }
                 catch { summary = "null"; }
                 // Without a recording in this process (standalone viewer), a session is live if it is still being written.

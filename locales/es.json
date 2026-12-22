@@ -8,7 +8,7 @@
   "viewer.range.5m": "5 min",
   "viewer.range.1m": "1 min",
   "viewer.follow": "Seguir en directo",
-  "viewer.hint": "Rueda: zoom · arrastrar: mover · clic: fijar el cursor · flechas: ±1 s (Mayús: ±10 s) · doble clic: sesión completa",
+  "viewer.hint": "Rueda: zoom · arrastrar: mover · clic: fijar el cursor · flechas: ±1 fila (Mayús: ±10 s) · doble clic: sesión completa",
   "viewer.pinned": "Cursor fijado (haz clic en él o pulsa Esc para soltarlo)",
   "viewer.events.nearby": "Eventos alrededor del cursor",
   "viewer.events.none": "Nada en ±15 s",

@@ -5,8 +5,9 @@
   const KEY = new URLSearchParams(location.search).get("k") || "";
   const $ = (id) => document.getElementById(id);
   const store = {
-    get(k, d) { try { const v = localStorage.getItem("vrpl.viewer." + k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
-    set(k, v) { try { localStorage.setItem("vrpl.viewer." + k, JSON.stringify(v)); } catch (_) { /* private mode */ } },
+    // Cookies, not localStorage: the server takes another port each time, and only cookies are shared between ports.
+    get(k, d) { try { const m = new RegExp("(?:^|; )vrpl_" + k + "=([^;]*)").exec(document.cookie); return m ? JSON.parse(decodeURIComponent(m[1])) : d; } catch (_) { return d; } },
+    set(k, v) { document.cookie = "vrpl_" + k + "=" + encodeURIComponent(JSON.stringify(v)) + "; max-age=31536000; path=/; SameSite=Strict"; },
   };
 
   // ---------------------------------------------------------------- curves
@@ -39,13 +40,13 @@
   const PALETTE = ["#6d86ff", "#ff6b8b", "#2fbfb5", "#f5a524", "#a77cf6", "#e93d82", "#3aa0ff", "#47b866", "#c08a5c", "#8f7cf0", "#f76b15", "#7a86a8"];
   const DEFAULT_SELECTION = ["drv_fps", "vr_app_fps", "hmd_fps", "enc_avg100_ms", "ping_avg", "gpu_util"];
 
-  // Event markers: [category, test, color]
+  // Event markers: [category, test, color], the most important first: it is drawn on top of the others.
   const MARKERS = [
     ["mark", (e) => e.src === "user" && e.kind === "mark", "#e5484d"],
+    ["crash", (e) => e.src === "process" && e.kind === "exit" && e.lvl === "error", "#d11a3d"],
+    ["avatar", (e) => e.src === "vrchat" && e.kind === "avatar_suspect", "#d6409f"],
     ["freeze", (e) => e.kind === "freeze_suspect", "#f5a524"],
     ["incident", (e) => e.kind === "incident", "#8e4ec6"],
-    ["crash", (e) => e.src === "process" && e.kind === "exit" && e.lvl === "error", "#a10f2b"],
-    ["avatar", (e) => e.src === "vrchat" && e.kind === "avatar_suspect", "#d6409f"],
     ["settings", (e) => e.src === "settings" || e.kind === "encoder_config" || (e.src === "logger" && e.kind === "streamer"), "#0091ff"],
     ["world", (e) => e.src === "vrchat" && e.kind === "world", "#3e9b4f"],
     ["session", (e) => e.src === "logger" && (e.kind === "session_start" || e.kind === "session_end"), "#5b6b84"],
@@ -55,8 +56,9 @@
   let L = {}, EN = {};
   let sessions = [], session = null;
   let times = [], cols = {}, header = [], events = [];
-  // Typical time between metrics rows: 1 s by default, up to 30 s when the logger combines seconds (sample_sec).
+  // Longest time one metrics row covers: 1 s by default, up to 30 s when the logger combines seconds (sample_sec).
   let rowStep = 1000;
+  let tzShift = 0;              // the recording PC's time zone minus this browser's, in ms: the page shows the recording's own time
   let metricsOffset = 0, eventsOffset = 0, liveTimer = null;
   let selected = store.get("series", DEFAULT_SELECTION).filter((k) => SERIES.some((s) => s.key === k));
   let focusKey = selected[0] || "drv_fps";
@@ -92,13 +94,15 @@
       for (const h of header) cols[h] = [];
       i = 1;
     }
-    const msCol = header.indexOf("ms");
+    const msCol = header.indexOf("ms"), spanCol = header.indexOf("span_s");
     for (; i < lines.length; i++) {
       const line = lines[i].replace(/\r$/, "");
       if (!line) continue;
       const cells = line.split(",");
       const tms = Number(cells[msCol]);
       if (!Number.isFinite(tms)) continue;
+      if (!times.length) tzShift = Math.round((parseLocalTime(cells[0]) - tms) / 900000) * 900000 || 0;
+      if (spanCol > 0 && Number(cells[spanCol]) * 1000 > rowStep) rowStep = Number(cells[spanCol]) * 1000;
       times.push(tms);
       for (let c = 0; c < header.length; c++) {
         if (c === 0) continue;
@@ -106,14 +110,6 @@
         cols[header[c]].push(v === undefined || v === "" ? NaN : Number(v));
       }
     }
-    if (times.length > 1) rowStep = medianStep();
-  }
-
-  function medianStep() {
-    const n = Math.min(times.length - 1, 200), d = [];
-    for (let k = times.length - n; k < times.length; k++) d.push(times[k] - times[k - 1]);
-    d.sort((a, b) => a - b);
-    return Math.max(1000, d[Math.floor(d.length / 2)] || 1000);
   }
 
   function appendEvents(text) {
@@ -121,7 +117,7 @@
       if (!line.trim()) continue;
       let e;
       try { e = JSON.parse(line); } catch (_) { continue; }
-      e.time = parseLocalTime(e.t);
+      e.time = parseLocalTime(e.src === "detector" && e.lt ? e.lt : e.t) - tzShift;   // a freeze is told a little after it was seen
       const m = MARKERS.find(([, test]) => test(e));
       e.cat = m ? m[0] : null;
       e.color = m ? m[2] : null;
@@ -133,10 +129,10 @@
     const gen = ++loadGen;   // a pull still running for the session shown before must not write into this one
     clearInterval(liveTimer);
     session = sessions.find((s) => s.id === id);
-    times = []; cols = {}; header = []; events = []; rowStep = 1000; metricsOffset = 0; eventsOffset = 0;
+    times = []; cols = {}; header = []; events = []; rowStep = 1000; tzShift = 0; metricsOffset = 0; eventsOffset = 0;
     cursorT = null; pinned = false; view = null;
     setStatus(t("viewer.loading"));
-    await pull(gen);
+    try { await pull(gen); } catch (e) { if (gen === loadGen) loadFailed(e); return; }
     if (gen !== loadGen) return;
     refreshAvailability();
     const live = !!session.live;
@@ -149,12 +145,13 @@
     if (live) liveTimer = setInterval(async () => {
       const last = times[times.length - 1];
       const atEnd = view && last && view[1] >= last - 1500;
+      const whole = atEnd && view[0] <= times[0];
       try { await pull(gen); } catch (_) { return; }
       if (gen !== loadGen) return;
       refreshAvailability();
       if (!view && times.length) { setView(times[0], times[times.length - 1]); cursorT = times[times.length - 1]; }
       if ($("follow").checked && atEnd && view && times.length) {
-        const span = view[1] - view[0];
+        const span = whole ? Math.max(10000, times[times.length - 1] - times[0]) : view[1] - view[0];
         view = [times[times.length - 1] - span, times[times.length - 1]];
         if (!pinned) cursorT = times[times.length - 1];
       }
@@ -176,6 +173,15 @@
       eventsOffset = Number(e.headers.get("X-Next-Offset")) || eventsOffset;
       appendEvents(lines);
     } catch (_) { /* no events yet */ }
+  }
+
+  function loadFailed(e) {   // nothing of the session shown before stays under this one's name
+    refreshAvailability();
+    $("live").hidden = true;
+    $("followWrap").hidden = true;
+    renderSummary();
+    draw();
+    setStatus(t("viewer.error", { msg: e.message }));
   }
 
   // New sessions appear, and a session that ended stops being followed, without reloading the page.
@@ -203,13 +209,13 @@
     return h ? `${h} h ${String(m).padStart(2, "0")}` : `${m} min`;
   }
   const pad = (n) => String(n).padStart(2, "0");
-  const clock = (ms, withSec = true) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()) + (withSec ? ":" + pad(d.getSeconds()) : ""); };
+  const clock = (ms, withSec = true) => { const d = new Date(ms + tzShift); return pad(d.getHours()) + ":" + pad(d.getMinutes()) + (withSec ? ":" + pad(d.getSeconds()) : ""); };
 
   function sessionLabel(s) {
     const sum = s.summary || {};
     const start = parseLocalTime(sum.start);
     const d = Number.isFinite(start) ? new Date(start) : null;
-    const date = d ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${clock(start, false)}` : s.id;
+    const date = d ? `${d.toLocaleDateString(document.documentElement.lang, { day: "numeric", month: "short" })} ${pad(d.getHours())}:${pad(d.getMinutes())}` : s.id;
     const dur = s.live ? t("viewer.recording") : fmtDuration(sum.duration_s);
     return `${date} · ${dur}`;
   }
@@ -280,12 +286,14 @@
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = selected.includes(s.key);
-      cb.disabled = !!missing;
+      cb.disabled = !!missing && !cb.checked;
       cb.addEventListener("change", () => {
         if (cb.checked) { selected.push(s.key); focusKey = s.key; }
         else { selected = selected.filter((k) => k !== s.key); if (focusKey === s.key) focusKey = selected[0] || null; }
         store.set("series", selected);
+        const at = [...box.querySelectorAll("input")].indexOf(cb);
         renderSeriesList();
+        box.querySelectorAll("input")[at].focus();   // the list was built again
         draw();
       });
       const sw = document.createElement("span");
@@ -337,6 +345,7 @@
     while (lo < hi) { const mid = (lo + hi) >> 1; if (times[mid] < tm) lo = mid + 1; else hi = mid; }
     return lo;
   }
+  const inside = (tm) => Math.min(Math.max(tm, times[0]), times[times.length - 1]);
   function nearestIndex(tm) {
     const i = lowerBound(tm);
     if (i <= 0) return 0;
@@ -358,7 +367,7 @@
   // Automatic scale: 1st-99th percentile of the visible values, so a single spike does not flatten the curve.
   function computeScale(s) {
     const v = cols[s.key] || [];
-    const i0 = lowerBound(view[0]), i1 = lowerBound(view[1]);
+    const i0 = Math.max(0, lowerBound(view[0]) - 1), i1 = Math.min(times.length, lowerBound(view[1]) + 1);   // as in draw()
     const step = Math.max(1, Math.floor((i1 - i0) / 4000));
     const vals = [];
     for (let i = i0; i < i1; i += step) if (Number.isFinite(v[i])) vals.push(v[i]);
@@ -381,7 +390,8 @@
   function fmtValue(v, unit) {
     if (!Number.isFinite(v)) return "—";
     const a = Math.abs(v);
-    const s = a >= 1000 ? Math.round(v).toLocaleString() : a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2).replace(/\.?0+$/, "") || "0";
+    const one = a >= 10 && a < 100 ? 1 : 0;
+    const s = v.toLocaleString(document.documentElement.lang, { minimumFractionDigits: one, maximumFractionDigits: a < 10 ? 2 : one });
     return unit ? `${s} ${unit}` : s;
   }
 
@@ -400,7 +410,7 @@
     const span = view[1] - view[0];
     const step = TIME_STEPS.find((s) => span / s <= Math.max(3, plotW() / 90)) || 3600000 * 4;
     ctx.fillStyle = muted; ctx.textAlign = "center"; ctx.textBaseline = "top";
-    const first = Math.ceil(view[0] / step) * step;
+    const first = Math.ceil((view[0] + tzShift) / step) * step - tzShift;
     for (let tm = first; tm <= view[1]; tm += step) {
       const x = Math.round(xOf(tm)) + 0.5;
       ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, M.t + plotH()); ctx.stroke();
@@ -418,6 +428,7 @@
     // curves: per pixel column, a min-max band and the mean line
     const i0 = Math.max(0, lowerBound(view[0]) - 1), i1 = Math.min(times.length, lowerBound(view[1]) + 1);
     const cols_ = Math.ceil(plotW());
+    ctx.save(); ctx.beginPath(); ctx.rect(M.l, M.t, plotW(), plotH()); ctx.clip();
     for (const key of selected) {
       const s = SERIES.find((x) => x.key === key);
       const v = cols[key];
@@ -425,30 +436,31 @@
       const [lo, hi] = scaleFor(s);
       const yOf = (val) => M.t + plotH() - (Math.min(Math.max(val, lo), hi) - lo) / (hi - lo) * plotH();
       const color = colorOf(key);
-      const bins = new Array(cols_);
+      const bins = new Array(cols_ + 2);   // the first and last hold the rows just outside: the curve runs to the edges
       for (let i = i0; i < i1; i++) {
         const val = v[i];
         if (!Number.isFinite(val)) continue;
-        const b = Math.floor(xOf(times[i]) - M.l);
-        if (b < 0 || b >= cols_) continue;
+        const b = Math.min(cols_ + 1, Math.max(0, Math.floor(xOf(times[i]) - M.l) + 1));
         const bin = bins[b] || (bins[b] = { min: val, max: val, sum: 0, n: 0, t: times[i] });
         bin.min = Math.min(bin.min, val); bin.max = Math.max(bin.max, val); bin.sum += val; bin.n++;
       }
       ctx.globalAlpha = 0.22; ctx.fillStyle = color;
-      for (let b = 0; b < cols_; b++) { const bin = bins[b]; if (bin && bin.n > 1) { const y1 = yOf(bin.max), y2 = yOf(bin.min); ctx.fillRect(M.l + b, y1, 1, Math.max(1, y2 - y1)); } }
+      for (let b = 1; b <= cols_; b++) { const bin = bins[b]; if (bin && bin.n > 1) { const y1 = yOf(bin.max), y2 = yOf(bin.min); ctx.fillRect(M.l + b - 1, y1, 1, Math.max(1, y2 - y1)); } }
       ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = key === focusKey ? 2 : 1.4;
       ctx.beginPath();
       let open = false, lastT = null;
       const gap = Math.max(5000, rowStep * 2.5, (view[1] - view[0]) / cols_ * 3);
-      for (let b = 0; b < cols_; b++) {
+      for (let b = 0; b < cols_ + 2; b++) {
         const bin = bins[b];
         if (!bin) continue;
-        const x = M.l + b + 0.5, y = yOf(bin.sum / bin.n);
-        if (!open || (lastT !== null && bin.t - lastT > gap)) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        const x = b === 0 || b > cols_ ? xOf(bin.t) : M.l + b - 0.5, y = yOf(bin.sum / bin.n);
+        // A piece starts with a short dash, so that a value alone between two gaps shows.
+        if (!open || (lastT !== null && bin.t - lastT > gap)) { ctx.moveTo(x - 1.5, y); ctx.lineTo(x + 1.5, y); } else ctx.lineTo(x, y);
         open = true; lastT = bin.t;
       }
       ctx.stroke();
     }
+    ctx.restore();
     // markers
     drawMarkers();
     // plot border
@@ -480,15 +492,18 @@
   function drawMarkers() {
     markerHits = [];
     const y = M.t - 13;
-    for (const e of events) {
-      if (!e.cat || !(e.time >= view[0] && e.time <= view[1])) continue;
-      const x = xOf(e.time);
+    const rank = (e) => MARKERS.findIndex(([cat]) => cat === e.cat);
+    for (const e of events.filter((ev) => ev.cat).sort((a, b) => rank(b) - rank(a))) {
+      // The start and the end are a little outside the rows: shown at the first and last one.
+      const tm = inside(e.time);
+      if (!(tm >= view[0] && tm <= view[1])) continue;
+      const x = xOf(tm);
       ctx.fillStyle = e.color;
       ctx.beginPath(); ctx.moveTo(x, y + 9); ctx.lineTo(x - 4.5, y); ctx.lineTo(x + 4.5, y); ctx.closePath(); ctx.fill();
       if (e.cat === "mark" || e.cat === "crash" || e.cat === "incident") {
         ctx.globalAlpha = 0.35; ctx.strokeStyle = e.color; ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, M.t + plotH()); ctx.stroke(); ctx.globalAlpha = 1;
       }
-      markerHits.push({ x, y: y + 4, e });
+      markerHits.unshift({ x, y: y + 4, e });   // the one on top answers first
     }
   }
 
@@ -542,7 +557,7 @@
       const li = document.createElement("li");
       li.innerHTML = `<span class="dot" data-color="${e.color}"></span><span class="t">${clock(e.time)}</span>${esc(t("viewer.marker." + e.cat))}: ${esc(String(e.msg || "").slice(0, 160))}`;
       paint(li);
-      li.addEventListener("click", () => { cursorT = e.time; pinned = true; draw(); });
+      li.addEventListener("click", () => { cursorT = inside(e.time); pinned = true; draw(); });
       list.appendChild(li);
     }
   }
@@ -583,7 +598,7 @@
     if (was.moved) return;
     const r = chart.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
     const hit = markerHits.find((h) => Math.abs(h.x - x) < 6 && Math.abs(h.y - y) < 8);
-    if (hit) { cursorT = hit.e.time; pinned = true; }
+    if (hit) { cursorT = inside(hit.e.time); pinned = true; }
     else if (x >= M.l && x <= M.l + plotW()) {
       const onPin = pinned && cursorT !== null && Math.abs(xOf(cursorT) - x) <= 4;
       if (onPin) pinned = false; else { cursorT = tOf(x); pinned = true; }
@@ -596,7 +611,8 @@
     ev.preventDefault();
     const r = chart.getBoundingClientRect(), x = ev.clientX - r.left;
     const at = tOf(Math.min(Math.max(x, M.l), M.l + plotW()));
-    const k = ev.deltaY > 0 ? 1.25 : 0.8;
+    if (!ev.deltaY) return;                                         // a sideways swipe
+    const k = Math.pow(1.25, ev.deltaY / (ev.deltaMode ? 3 : 100));   // one mouse notch: 1.25; a trackpad sends many small steps
     setView(at - (at - view[0]) * k, at + (view[1] - at) * k);
   }, { passive: false });
 
@@ -621,7 +637,7 @@
     if (!times.length || ev.target.tagName === "SELECT" || ev.target.tagName === "INPUT" && ev.target.type !== "range") return;
     if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") { if (ev.key === "Escape") { pinned = false; draw(); } return; }
     ev.preventDefault();
-    const d = (ev.shiftKey ? 10000 : 1000) * (ev.key === "ArrowLeft" ? -1 : 1);
+    const d = Math.max(ev.shiftKey ? 10000 : 1000, rowStep) * (ev.key === "ArrowLeft" ? -1 : 1);
     cursorT = Math.min(times[times.length - 1], Math.max(times[0], (cursorT === null ? times[times.length - 1] : cursorT) + d));
     pinned = true;
     if (cursorT < view[0] || cursorT > view[1]) { const span = view[1] - view[0]; setView(cursorT - span / 2, cursorT + span / 2); } else draw();
@@ -671,17 +687,17 @@
     ls.value = langs.includes(lang) ? lang : "en";
     ls.addEventListener("change", () => setLanguage(ls.value));
     await setLanguage(ls.value);
-    resize();
+    new ResizeObserver(resize).observe(chart);   // also when a text above or below changes the chart's size
     try { sessions = await get("/api/sessions"); }
     catch (e) { setStatus(t("viewer.error", { msg: e.message })); return; }
     const sel = $("session");
     sel.innerHTML = sessions.map((s) => `<option value="${s.id}">${esc(sessionLabel(s))}</option>`).join("");
-    sel.addEventListener("change", () => loadSession(sel.value).catch((e) => setStatus(t("viewer.error", { msg: e.message }))));
+    sel.addEventListener("change", () => loadSession(sel.value));
     if (!sessions.length) { setStatus(t("viewer.nosession")); draw(); return; }
     setInterval(refreshSessionList, 60000);   // also keeps the server alive while the page is open
     const want = sessions.find((s) => s.id === params.get("s"));
     sel.value = (want || sessions[0]).id;
-    await loadSession(sel.value).catch((e) => setStatus(t("viewer.error", { msg: e.message })));
+    await loadSession(sel.value);
   }
   start();
 })();

@@ -8,7 +8,7 @@
   "viewer.range.5m": "5분",
   "viewer.range.1m": "1분",
   "viewer.follow": "실시간 따라가기",
-  "viewer.hint": "휠: 확대/축소 · 드래그: 이동 · 클릭: 커서 고정 · 방향키: ±1초 (Shift: ±10초) · 더블 클릭: 전체 세션",
+  "viewer.hint": "휠: 확대/축소 · 드래그: 이동 · 클릭: 커서 고정 · 방향키: ±1행 (Shift: ±10초) · 더블 클릭: 전체 세션",
   "viewer.pinned": "커서 고정됨 (클릭하거나 Esc로 해제)",
   "viewer.events.nearby": "커서 주변 이벤트",
   "viewer.events.none": "±15초 이내에 없음",

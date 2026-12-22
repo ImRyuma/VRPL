@@ -8,7 +8,7 @@
   "viewer.range.5m": "5分",
   "viewer.range.1m": "1分",
   "viewer.follow": "ライブを追従",
-  "viewer.hint": "ホイール：ズーム · ドラッグ：移動 · クリック：カーソル固定 · 矢印：±1秒（Shift：±10秒） · ダブルクリック：全体",
+  "viewer.hint": "ホイール：ズーム · ドラッグ：移動 · クリック：カーソル固定 · 矢印：±1行（Shift：±10秒） · ダブルクリック：全体",
   "viewer.pinned": "カーソル固定中（クリックまたはEscで解除）",
   "viewer.events.nearby": "カーソル付近のイベント",
   "viewer.events.none": "±15秒以内になし",

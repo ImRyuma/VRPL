@@ -8,7 +8,7 @@
   "viewer.range.5m": "5 min",
   "viewer.range.1m": "1 min",
   "viewer.follow": "Live folgen",
-  "viewer.hint": "Mausrad: zoomen · ziehen: verschieben · klicken: Cursor fixieren · Pfeiltasten: ±1 s (Umschalt: ±10 s) · Doppelklick: ganze Sitzung",
+  "viewer.hint": "Mausrad: zoomen · ziehen: verschieben · klicken: Cursor fixieren · Pfeiltasten: ±1 Zeile (Umschalt: ±10 s) · Doppelklick: ganze Sitzung",
   "viewer.pinned": "Cursor fixiert (anklicken oder Esc zum Lösen)",
   "viewer.events.nearby": "Ereignisse um den Cursor",
   "viewer.events.none": "Nichts innerhalb von ±15 s",

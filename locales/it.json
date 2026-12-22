@@ -8,7 +8,7 @@
   "viewer.range.5m": "5 min",
   "viewer.range.1m": "1 min",
   "viewer.follow": "Segui live",
-  "viewer.hint": "Rotella: zoom · trascina: sposta · clic: blocca il cursore · frecce: ±1 s (Maiusc: ±10 s) · doppio clic: sessione intera",
+  "viewer.hint": "Rotella: zoom · trascina: sposta · clic: blocca il cursore · frecce: ±1 riga (Maiusc: ±10 s) · doppio clic: sessione intera",
   "viewer.pinned": "Cursore bloccato (clicca di nuovo o premi Esc per sbloccarlo)",
   "viewer.events.nearby": "Eventi attorno al cursore",
   "viewer.events.none": "Nulla entro ±15 s",
