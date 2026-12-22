@@ -22,8 +22,8 @@ namespace VRPerformanceLogger
 
         /// <summary>The active streamer's PC process (streamer_cpu, streamer_mb, streamer_enc), or null.</summary>
         public string StreamerExe;
-        /// <summary>The process that encodes the stream: its encoder use is not counted in other_enc. Null counts every program.</summary>
-        public string EncoderExe = "vrserver.exe";
+        /// <summary>The processes that encode the stream: their encoder use is not counted in other_enc.</summary>
+        public string[] EncoderExes = { "vrserver.exe" };
 
         long lastIdle, lastKernel, lastUser;
         bool haveCpu;
@@ -112,7 +112,8 @@ namespace VRPerformanceLogger
                 {
                     string name;
                     if (kv.Value[1] <= 0 || !byPid.TryGetValue(kv.Key, out name)) continue;
-                    if (EncoderExe != null && string.Equals(name, EncoderExe, StringComparison.OrdinalIgnoreCase)) continue;
+                    // csrss.exe: Windows itself, seen at 1 to 5 % while only the stream encodes.
+                    if (string.Equals(name, "csrss.exe", StringComparison.OrdinalIgnoreCase) || Array.Exists(EncoderExes, x => string.Equals(name, x, StringComparison.OrdinalIgnoreCase))) continue;
                     other += kv.Value[1];
                     users.Add(name + " " + kv.Value[1] + "%");
                 }
@@ -223,6 +224,13 @@ namespace VRPerformanceLogger
 
     internal static class HeadsetFinder
     {
+        /// <summary>A private or link-local IPv4 address.</summary>
+        public static bool IsLan(IPAddress ip)
+        {
+            var b = ip.GetAddressBytes();
+            return b.Length == 4 && (b[0] == 10 || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254));
+        }
+
         /// <summary>The headset is the LAN peer of an established TCP connection of this process (the streamer's HeadsetPeerExe).</summary>
         public static IPAddress FromProcess(int processId)
         {
@@ -244,7 +252,7 @@ namespace VRPerformanceLogger
                     int pid = Marshal.ReadInt32(r, 20);
                     if (pid != processId || state != 5 || remote == 0) continue;   // 5 = ESTABLISHED
                     var ip = new IPAddress(remote);
-                    if (ip.GetAddressBytes()[0] == 127) continue;
+                    if (!IsLan(ip)) continue;   // these processes also talk to Internet servers
                     return ip;
                 }
             }

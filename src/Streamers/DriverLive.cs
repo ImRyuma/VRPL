@@ -39,7 +39,7 @@ namespace VRPerformanceLogger
                 {
                     lastStamp = info.LastWriteTimeUtc;
                     bool streaming;
-                    last = Parse(File.ReadAllText(file), out streaming);
+                    last = Parse(SettingsWatcher.ReadShared(file), out streaming);
                     Streaming = streaming;
                 }
             }

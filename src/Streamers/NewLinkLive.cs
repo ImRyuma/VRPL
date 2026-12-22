@@ -32,7 +32,7 @@ namespace VRPerformanceLogger
                 if (info.LastWriteTimeUtc != lastStamp)
                 {
                     lastStamp = info.LastWriteTimeUtc;
-                    last = Parse(File.ReadAllText(file), out Model);
+                    last = Parse(SettingsWatcher.ReadShared(file), out Model);
                 }
             }
             catch (IOException) { return false; }                 // being replaced right now: next second

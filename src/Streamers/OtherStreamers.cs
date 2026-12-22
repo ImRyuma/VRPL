@@ -21,7 +21,7 @@ namespace VRPerformanceLogger
         public override string[] DetectProcesses { get { return new[] { "VirtualDesktop.Streamer" }; } }
         public override string[] HmdSystemHints { get { return new[] { "virtualdesktop", "virtual desktop" }; } }
         public override string[] KeyProcesses { get { return new[] { "virtualdesktop.streamer", "virtualdesktop.service" }; } }
-        public override string EncoderExe { get { return "VirtualDesktop.Streamer.exe"; } }
+        public override string[] EncoderExes { get { return new[] { "VirtualDesktop.Streamer.exe" }; } }
         public override string PcExe { get { return "VirtualDesktop.Streamer.exe"; } }
         public override string HeadsetPeerExe { get { return "VirtualDesktop.Streamer.exe"; } }
         // TODO: Virtual Desktop's crash dump folder (Windows' own %LOCALAPPDATA%\CrashDumps is always watched).

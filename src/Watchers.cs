@@ -95,7 +95,8 @@ namespace VRPerformanceLogger
         readonly List<EventLogWatcher> watchers = new List<EventLogWatcher>();
         static readonly HashSet<string> Quiet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "Microsoft-Windows-DistributedCOM", "Microsoft-Windows-Configuration-Change-Monitor"
+            "Microsoft-Windows-DistributedCOM", "Microsoft-Windows-Configuration-Change-Monitor",
+            "Microsoft-Windows-Perflib"   // written because the logger opens Windows' performance counters
         };
 
         public EventWatchers(Core core) { this.core = core; }
@@ -250,7 +251,8 @@ namespace VRPerformanceLogger
             try { return w != null && File.Exists(w.Path) ? ReadShared(w.Path) : null; } catch { return null; }
         }
 
-        static string ReadShared(string path)
+        /// <summary>Reads a file without ever blocking the program that writes or replaces it.</summary>
+        internal static string ReadShared(string path)
         {
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var sr = new StreamReader(fs, Encoding.UTF8)) return sr.ReadToEnd();

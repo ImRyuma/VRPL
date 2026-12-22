@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace VRPerformanceLogger
 {
@@ -18,6 +19,9 @@ namespace VRPerformanceLogger
         readonly NewLinkLive live = new NewLinkLive(Legacy.DefaultDataDir);
         readonly DriverLive driver = new DriverLive();
         readonly DriverLive runtime = new DriverLive(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\runtime-live.json"));
+        // NewLink's own copy of the stream's settings ("key = value"); drivers before it read them from SteamVR's settings.
+        static readonly string DriverSettings = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\driver-settings.txt");
+        Dictionary<string, string> stream = new Dictionary<string, string>();
         string lastGame;
         DateTime lastOverrideCheckUtc = DateTime.MinValue, overridesStamp = DateTime.MinValue;
 
@@ -26,12 +30,14 @@ namespace VRPerformanceLogger
         public override string[] DetectProcesses { get { return new[] { "NewLink" }; } }
         public override string[] HmdSystemHints { get { return new[] { "newlink" }; } }
         public override string PcExe { get { return "NewLink.exe"; } }
+        /// <summary>The driver encodes in SteamVR's server, the OpenXR runtime in the Library's own program.</summary>
+        public override string[] EncoderExes { get { return new[] { "vrserver.exe", "newlink_desktop.exe" }; } }
 
         /// <summary>NewLink's driver or headset app wrote its live file in the last seconds (the app alone may idle in the tray).</summary>
         public override bool Detect(List<ProcInfo> snap)
         {
             return Fresh(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\driver-live.json"))
-                || Fresh(Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\NewLink\runtime-live.json"))
+                || HoldsSession(DateTime.UtcNow)   // the Library's server also writes its file while no game runs
                 || Fresh(Path.Combine(Legacy.DefaultDataDir, "live", "newlink-headset.json"));
         }
 
@@ -46,6 +52,31 @@ namespace VRPerformanceLogger
             base.Attach(core);
             overridesStamp = DateTime.MinValue;
             lastOverrideCheckUtc = DateTime.MinValue;
+        }
+
+        /// <summary>The stream's settings as they are when the session starts.</summary>
+        public override void OnSessionStart(bool mid)
+        {
+            try { stream = File.Exists(DriverSettings) ? ParseSettings(SettingsWatcher.ReadShared(DriverSettings)) : new Dictionary<string, string>(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        internal static Dictionary<string, string> ParseSettings(string text)
+        {
+            var d = new Dictionary<string, string>();
+            foreach (string l in text.Split('\n'))
+            {
+                int eq = l.IndexOf('=');
+                if (eq > 0) d[l.Substring(0, eq).Trim()] = l.Substring(eq + 1).Trim();
+            }
+            return d;
+        }
+
+        string Setting(SortedDictionary<string, string> steam, string k)
+        {
+            string v;
+            return stream.TryGetValue(k, out v) ? v : Get(steam, "driver_newlink." + k);
         }
 
         /// <summary>NewLink writes the options it controls to settings.ini in the data folder; they apply without a restart.</summary>
@@ -86,31 +117,46 @@ namespace VRPerformanceLogger
 
         public override string StaticFields(SortedDictionary<string, string> steam)
         {
-            return Json.Fields("driver_settings_prefix", "driver_newlink.");
+            return Json.Fields("driver_settings_prefix", "driver_newlink.", "driver_settings",
+                stream.Count == 0 ? null : StreamKeys.Where(stream.ContainsKey).ToDictionary(k => k, k => stream[k]));
         }
+
+        /// <summary>What session.json keeps of them: the picture and the network, not the names of the audio devices.</summary>
+        static readonly string[] StreamKeys =
+        {
+            "refreshRate", "eyeSize", "encodeSize", "bitrateKbps", "adaptiveBitrate", "frameSync", "foveaGaze", "codec", "tenBit", "colorMode",
+            "sharpenPercent", "saturationPercent", "superResolution", "handTracking", "faceTracking", "bodyTrackers"
+        };
 
         public override string StreamSummary(SortedDictionary<string, string> steam)
         {
-            string res = Get(steam, "driver_newlink.eyeSize");
+            string res = Setting(steam, "eyeSize");
             if (res == "") return null;
-            double kbps, sharpen;
-            string mbps = Fmt.TryD(Get(steam, "driver_newlink.bitrateKbps"), out kbps) ? Fmt.Num(Math.Round(kbps * 2 / 1000)) : "?";
-            bool sr = Fmt.TryD(Get(steam, "driver_newlink.sharpenPercent"), out sharpen) && sharpen > 0;
-            return res + " px \u00b7 " + mbps + " Mb/s \u00b7 SR " + (sr ? "on" : "off");
+            double kbps;
+            string mbps = Fmt.TryD(Setting(steam, "bitrateKbps"), out kbps) ? Fmt.Num(Math.Round(kbps * 2 / 1000)) : "?";
+            return res + " px \u00b7 " + mbps + " Mb/s \u00b7 SR " + (SuperRes(steam) ? "on" : "off");
         }
 
-        /// <summary>The stream as NewLink's driver was set up (its section of SteamVR's settings).</summary>
+        /// <summary>superResolution (ngsr, gsr, off); older versions only had the sharpening.</summary>
+        bool SuperRes(SortedDictionary<string, string> steam)
+        {
+            string mode = Setting(steam, "superResolution");
+            double sharpen;
+            return mode != "" ? mode != "off" : Fmt.TryD(Setting(steam, "sharpenPercent"), out sharpen) && sharpen > 0;
+        }
+
+        /// <summary>The stream as NewLink's driver was set up.</summary>
         public override void IndexCells(SortedDictionary<string, string> steam, Dictionary<string, string> cells)
         {
-            Func<string, string> nl = k => Get(steam, "driver_newlink." + k);
-            double kbps, sharpen;
+            Func<string, string> nl = k => Setting(steam, k);
+            double kbps;
             string res = nl("eyeSize");
             cells["resolution"] = res;
             cells["bitrate_mbps"] = Fmt.TryD(nl("bitrateKbps"), out kbps) ? Fmt.Num(Math.Round(kbps * 2 / 1000)) : "";
             cells["codec"] = nl("codec");
             cells["auto_bitrate"] = nl("adaptiveBitrate");
             cells["sharpen"] = nl("sharpenPercent");
-            cells["super_res"] = res == "" ? "" : Fmt.TryD(nl("sharpenPercent"), out sharpen) && sharpen > 0 ? "true" : "false";
+            cells["super_res"] = res == "" ? "" : SuperRes(steam) ? "true" : "false";
             cells["color_mode"] = nl("colorMode");
             cells["hand_tracking"] = nl("handTracking");
         }

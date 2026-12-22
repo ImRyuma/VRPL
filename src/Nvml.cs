@@ -16,6 +16,7 @@ namespace VRPerformanceLogger
         struct ProcUtil { public uint pid; public ulong timeStamp; public uint smUtil; public uint memUtil; public uint encUtil; public uint decUtil; }
 
         [DllImport(Dll)] static extern int nvmlInit_v2();
+        [DllImport(Dll)] static extern int nvmlShutdown();
         [DllImport(Dll)] static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
         [DllImport(Dll, CharSet = CharSet.Ansi)] static extern int nvmlDeviceGetName(IntPtr d, StringBuilder name, uint length);
         [DllImport(Dll, CharSet = CharSet.Ansi)] static extern int nvmlSystemGetDriverVersion(StringBuilder version, uint length);
@@ -40,9 +41,15 @@ namespace VRPerformanceLogger
         public double VramTotalMB = double.NaN;
         readonly HashSet<string> off = new HashSet<string>();
         ulong lastProcTs;
+        bool loadSeen;
+        int misses;   // seconds in a row without the GPU load
+
+        /// <summary>NVML does not give the GPU load now (no NVIDIA GPU, not supported, or the driver restarted): Windows' counters do.</summary>
+        public bool NoLoad { get { return !Ok || misses > 0; } }
 
         public bool Init()
         {
+            Ok = false;
             try
             {
                 if (nvmlInit_v2() != 0) return false;
@@ -72,11 +79,21 @@ namespace VRPerformanceLogger
 
         public void Sample(Dictionary<string, double> row)
         {
+            // After a display driver reset the handle is dead and NVML answers "not supported": start again until it works.
+            if (loadSeen && misses >= 10)
+            {
+                misses = 0;
+                try { nvmlShutdown(); } catch (EntryPointNotFoundException) { }
+                off.Clear();
+                lastProcTs = 0;
+                if (Init()) Log.Info("NVML started again (display driver reset)");
+            }
+            misses++;
             if (!Ok) return;
             try
             {
                 uint a, b, c;
-                if (!off.Contains("util")) { Util u; if (Good("util", nvmlDeviceGetUtilizationRates(dev, out u))) { row["gpu_util"] = u.gpu; row["gpu_mem_util"] = u.memory; } }
+                if (!off.Contains("util")) { Util u; if (Good("util", nvmlDeviceGetUtilizationRates(dev, out u))) { row["gpu_util"] = u.gpu; row["gpu_mem_util"] = u.memory; loadSeen = true; misses = 0; } }
                 if (!off.Contains("enc") && Good("enc", nvmlDeviceGetEncoderUtilization(dev, out a, out b))) row["enc_util"] = a;
                 if (!off.Contains("dec") && Good("dec", nvmlDeviceGetDecoderUtilization(dev, out a, out b))) row["dec_util"] = a;
                 if (!off.Contains("encstats") && Good("encstats", nvmlDeviceGetEncoderStats(dev, out a, out b, out c)))

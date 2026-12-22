@@ -49,7 +49,9 @@ namespace VRPerformanceLogger
             if (!m.Success) return;
             string lvl = m.Groups["lvl"].Value, msg = m.Groups["msg"].Value;
             if (msg.EndsWith("without activate", StringComparison.Ordinal)) { C.Acc.Add("vrs_spam", 1); return; }
-            bool important = lvl.StartsWith("Err", StringComparison.OrdinalIgnoreCase) || lvl.StartsWith("Warn", StringComparison.OrdinalIgnoreCase) || SteamImportant.IsMatch(msg);
+            if (msg.Contains("ReleaseSync FAILED")) return;   // follows the AcquireSync failure, already told
+            bool important = lvl.StartsWith("Err", StringComparison.OrdinalIgnoreCase) || lvl.StartsWith("Warn", StringComparison.OrdinalIgnoreCase) || SteamImportant.IsMatch(msg)
+                || msg.StartsWith("newlink: [NewLink] network slower", StringComparison.Ordinal);
             if (!important) return;
             // NewLink's driver ("newlink: [NewLink] ...") at error level, or saying it failed (only NewLink writes this prefix).
             if (msg.StartsWith("newlink:", StringComparison.Ordinal) && (lvl.StartsWith("Err", StringComparison.OrdinalIgnoreCase) || msg.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0))
@@ -77,6 +79,7 @@ namespace VRPerformanceLogger
             var m = VrcRx.Match(line);
             if (!m.Success) return;
             string lvl = m.Groups["lvl"].Value, msg = m.Groups["msg"].Value, ts = m.Groups["ts"].Value;
+            lastLine = LogTime(ts);
             if (TrackAvatar(msg, ts)) return;
             if (msg.Contains("[Behaviour] OnPlayerJoined ")) { C.SetState("vrc_players", Math.Max(0, C.GetState("vrc_players", 0)) + 1); return; }
             if (msg.Contains("[Behaviour] OnPlayerLeft ")) { C.SetState("vrc_players", Math.Max(0, C.GetState("vrc_players", 0) - 1)); return; }
@@ -96,7 +99,7 @@ namespace VRPerformanceLogger
             if (lvl == "Error" || lvl == "Exception" || lvl == "Assert")
             {
                 C.Acc.Add("vrc_err", 1);
-                if (!HasPlayerData(msg)) C.Emit("vrchat", "error", "error", Fmt.Trunc(msg, 300), null, 6, ts);
+                if (!HasPlayerData(msg) && !NamesPlayer(line)) C.Emit("vrchat", KindOf(msg), "error", Fmt.Trunc(msg, 300), null, 2, ts);   // per kind: one that repeats must not hide the others
                 return;
             }
             if (QuitRx.IsMatch(msg)) { lastQuit = LogTime(ts); C.Emit("vrchat", "quit", "info", Fmt.Trunc(msg, 200), null, 10, ts); }
@@ -130,7 +133,7 @@ namespace VRPerformanceLogger
         static double downloadMb = double.NaN;
         static DateTime downloadAt;
         static int colliders = -1;
-        static DateTime lastQuit = DateTime.MinValue;
+        static DateTime lastQuit = DateTime.MinValue, lastLine = DateTime.MinValue;
 
         static DateTime LogTime(string ts)
         {
@@ -200,9 +203,13 @@ namespace VRPerformanceLogger
         /// </summary>
         public static string ReportAvatarSuspects(DateTime exit, string how)
         {
+            // VRChat writes all the time: after a hang, what counts is when it went silent, not when it was closed.
+            double silent = (exit - lastLine).TotalSeconds;
+            if (silent > 10 && silent < 600) exit = lastLine;
+            Func<AvatarLoad, bool> building = l => !l.Built && (exit - l.Time).TotalSeconds <= 30;   // older: built, its figures were not recognised
             Func<AvatarLoad, string> ago = l => Fmt.Num(Math.Max(0, Math.Round((exit - l.Time).TotalSeconds))) + " s before";
             var recent = avatarLoads.Where(l => l.Time >= exit.AddSeconds(-120) && l.Time <= exit.AddSeconds(5))
-                .OrderBy(l => l.Built).ThenByDescending(l => l.Time).Take(3).ToList();
+                .OrderByDescending(building).ThenByDescending(l => l.Time).Take(3).ToList();
             var changes = switches.Where(l => l.Time >= exit.AddSeconds(-30) && l.Time <= exit.AddSeconds(5) && !recent.Any(r => r.Avatar == l.Avatar))
                 .OrderByDescending(l => l.Time).Take(3).ToList();
             if (recent.Count == 0 && changes.Count == 0)
@@ -216,8 +223,8 @@ namespace VRPerformanceLogger
                 var facts = new List<string>();
                 if (!double.IsNaN(l.Mb)) facts.Add(Fmt.Num(l.Mb) + " MB");
                 if (l.Built) facts.Add(l.Particles + " particle systems, " + l.Audio + " audio sources" + (l.Colliders >= 0 ? ", " + l.Colliders + " colliders" : ""));
-                else facts.Add("still being built");
-                return "\"" + l.Avatar + "\" by " + l.Author + (l.Wearer != null ? ", worn by " + l.Wearer : "") + ", loaded " + ago(l) + " (" + string.Join(", ", facts) + ")";
+                else if (building(l)) facts.Add("still being built");
+                return "\"" + l.Avatar + "\" by " + l.Author + (l.Wearer != null ? ", worn by " + l.Wearer : "") + ", loaded " + ago(l) + (facts.Count > 0 ? " (" + string.Join(", ", facts) + ")" : "");
             };
             Func<AvatarLoad, string> change = l => l.Wearer + " put on \"" + l.Avatar + "\" " + ago(l);
             var parts = new List<string>();
@@ -260,6 +267,39 @@ namespace VRPerformanceLogger
             C.OnWorld(world);
         }
 
+        // Names of the players met: worlds and VRChat print them in any kind of line.
+        static readonly HashSet<string> players = new HashSet<string>();
+        static readonly Regex JoinedRx = new Regex(@"\[Behaviour\] OnPlayerJoined (?<n>.+?)(?: \(usr_[0-9a-fA-F-]+\))?\s*$", O);
+
+        /// <summary>Learns who is in the instance from a VRChat log text.</summary>
+        public static void LearnPlayers(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            foreach (string l in text.Split('\n')) LearnPlayer(l);
+        }
+
+        static void LearnPlayer(string line)
+        {
+            if (!line.Contains("OnPlayerJoined ")) return;
+            var m = JoinedRx.Match(line);
+            if (!m.Success) return;
+            if (players.Count > 2000) players.Clear();
+            players.Add(m.Groups["n"].Value);
+        }
+
+        /// <summary>The message of the line holds a known player's name as a whole word.</summary>
+        static bool NamesPlayer(string line)
+        {
+            int from = Math.Max(0, line.IndexOf(" -  ", StringComparison.Ordinal));
+            foreach (string n in players)
+                for (int i = line.IndexOf(n, from, StringComparison.Ordinal); i >= 0; i = line.IndexOf(n, i + 1, StringComparison.Ordinal))
+                {
+                    int end = i + n.Length;
+                    if ((i == 0 || !char.IsLetterOrDigit(line[i - 1])) && (end >= line.Length || !char.IsLetterOrDigit(line[end]))) return true;
+                }
+            return false;
+        }
+
         static bool HasPlayerData(string msg)
         {
             return msg.Contains("usr_") || msg.Contains("OnPlayer") || msg.Contains("displayName") || msg.Contains("player ");
@@ -271,8 +311,10 @@ namespace VRPerformanceLogger
         /// <summary>Keeps other players' names and IDs, and the headset serial, out of the raw copy.</summary>
         public static bool VrChatRaw(string line)
         {
-            if (HasPlayerData(line) || line.Contains("[SteamVR]</b> Initialized")) return false;
-            if (line.Contains("[Behaviour] ")) return BehaviourKept.Any(line.Contains);
+            LearnPlayer(line);
+            if (HasPlayerData(line) || line.Contains("[SteamVR]</b> Initialized") || line.Contains("] Unpacking Avatar (")) return false;
+            if (line.Contains("[Behaviour] ")) return BehaviourKept.Any(line.Contains);   // world names stay, even with a player's name in them
+            if (NamesPlayer(line)) return false;
             return !(line.Contains("Initialized player") || line.Contains("Restored player") || line.Contains("Configuring remote")
                      || line.Contains("Loading avatar for ") || line.Contains("Waiting for Properties for "));
         }

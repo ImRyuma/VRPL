@@ -55,15 +55,15 @@ namespace VRPerformanceLogger
 
         public PicoStreamer()
         {
-            Logs.Add(new LogSource("ps_server", Path.Combine(ServiceDir, "ps_server.log"), PsServer));
-            Logs.Add(new LogSource("driver", Path.Combine(AppDir, @"openvr_driver\driver_pico.log"), Driver));
+            Logs.Add(new LogSource("ps_server", Path.Combine(ServiceDir, "ps_server.log"), PsServer) { KeepRaw = l => !l.Contains("] [PSS] [debug] ") && !HasIds(l) });
+            Logs.Add(new LogSource("driver", Path.Combine(AppDir, @"openvr_driver\driver_pico.log"), Driver) { KeepRaw = l => !HasIds(l) });
             Logs.Add(new LogSource("pico_app", Path.Combine(AppDir, "logs"), "pico_connect*.log", PicoApp)
             {
                 Accept = n => !n.StartsWith("pico_connect_", StringComparison.OrdinalIgnoreCase),
                 // Multi-line JSON (account, PC and device ids) and lines that carry the device id or serial stay out of the copy.
                 KeepRaw = l => l.StartsWith("[") && !HasIds(l)
             });
-            Logs.Add(new LogSource("pico_sdk", Path.Combine(AppDir, @"logs\pico_connect_sdk.log"), Warnings) { KeepRaw = l => !l.Contains("] [PSS] [debug] ") });
+            Logs.Add(new LogSource("pico_sdk", Path.Combine(AppDir, @"logs\pico_connect_sdk.log"), Warnings) { KeepRaw = l => !l.Contains("] [PSS] [debug] ") && !HasIds(l) });
             Logs.Add(new LogSource("overlay", Path.Combine(AppDir, @"openvr_app\PICOConnect.log"), Warnings) { KeepRaw = l => !l.Contains("EventHandle: Get EventHandle") });
         }
 
@@ -72,7 +72,7 @@ namespace VRPerformanceLogger
         public override string[] DetectProcesses { get { return new[] { "PICO Connect", "ps_server" }; } }
         public override string[] HmdSystemHints { get { return new[] { "pico" }; } }
         public override string[] KeyProcesses { get { return new[] { "pico connect", "ps_server", "ps_service_launcher", "pico_setting" }; } }
-        public override string EncoderExe { get { return "ps_server.exe"; } }
+        public override string[] EncoderExes { get { return new[] { "ps_server.exe" }; } }
         public override string PcExe { get { return "ps_server.exe"; } }
         public override string HeadsetPeerExe { get { return "ps_server.exe"; } }
         public override string LogcatTags { get { return "PSS:I PicoConn:W PssPicoConnect:W "; } }
@@ -104,7 +104,21 @@ namespace VRPerformanceLogger
             return (DateTime.UtcNow - lastDriverFpsUtc).TotalSeconds < 3;
         }
 
-        static bool HasIds(string l) { return l.Contains("device_id") || l.Contains("vr_sn") || l.Contains("user_id"); }
+        static readonly Regex SerialRx = new Regex(@"\bPA[0-9A-Z]{15}\b", O);
+
+        /// <summary>The line carries an account, PC or device id, a connection token or the headset's serial.</summary>
+        internal static bool HasIds(string l)
+        {
+            return HasKeys(l) || SerialRx.IsMatch(l);
+        }
+
+        static bool HasKeys(string l)
+        {
+            return l.Contains("device_id") || l.Contains("vr_sn") || l.Contains("user_id") || l.Replace("GetSystemToken", "").IndexOf("token", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>The message without the headset's serial (connections name it); null when it carries another id.</summary>
+        internal static string Clean(string msg) { return HasKeys(msg) ? null : SerialRx.Replace(msg, "<serial>"); }
 
         /// <summary>Sets the encoder state from the service log when recording starts mid-session.</summary>
         public override void OnSessionStart(bool mid)
@@ -248,6 +262,7 @@ namespace VRPerformanceLogger
             if (lvl == "error" || lvl == "critical") C.Acc.Add("svc_err", 1);
             if (lvl == "debug" || lvl == "trace") return;
             if (PsNoise.Contains(fn)) return;
+            if ((msg = Clean(msg)) == null) return;
             bool lifecycle = Lifecycle.IsMatch(fn) || Lifecycle.IsMatch(msg);
             C.Emit("ps_server", fn, lvl, msg, m.Groups["src"].Value, lifecycle ? 120 : 10, m.Groups["ts"].Value);
         }
@@ -324,7 +339,7 @@ namespace VRPerformanceLogger
                 return;
             }
             if (lvl == "error" || lvl == "critical") C.Acc.Add("drv_err", 1);
-            if (lvl == "debug" || lvl == "trace") return;
+            if (lvl == "debug" || lvl == "trace" || (msg = Clean(msg)) == null) return;
             C.Emit("driver", fn, lvl, msg, m.Groups["src"].Value, 10, ts);
         }
 
@@ -359,6 +374,7 @@ namespace VRPerformanceLogger
             int cut = msg.IndexOfAny(new[] { '{', '[', '?' });   // parameters, JSON and URL queries carry the serial and device id
             if (cut > 0) msg = msg.Substring(0, cut).TrimEnd();
             else if (cut == 0 || HasIds(msg)) return;
+            if (HasIds(msg)) return;
             C.Emit("pico_app", kind, lvl, msg, null, kind == "app_start" ? 60 : 10, ts);
         }
 
@@ -368,8 +384,9 @@ namespace VRPerformanceLogger
             var m = Pss.Match(line);
             if (!m.Success) return;
             string lvl = m.Groups["lvl"].Value;
-            if (lvl != "warning" && lvl != "error" && lvl != "critical") return;
-            C.Emit(s.Id, m.Groups["fn"].Value, lvl, m.Groups["msg"].Value, m.Groups["src"].Value, 10, m.Groups["ts"].Value);
+            string msg = Clean(m.Groups["msg"].Value);
+            if ((lvl != "warning" && lvl != "error" && lvl != "critical") || msg == null) return;
+            C.Emit(s.Id, m.Groups["fn"].Value, lvl, msg, m.Groups["src"].Value, 10, m.Groups["ts"].Value);
         }
 
         // ---------------------------------------------------------------- PICO's headset streaming app over adb

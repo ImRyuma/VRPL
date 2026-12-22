@@ -29,8 +29,8 @@ namespace VRPerformanceLogger
         public virtual string[] KeyProcesses { get { return new string[0]; } }
         /// <summary>Folders where this streamer writes crash dumps.</summary>
         public virtual string[] CrashFolders { get { return new string[0]; } }
-        /// <summary>Process that encodes the stream on the GPU (its use is not counted in other_enc).</summary>
-        public virtual string EncoderExe { get { return "vrserver.exe"; } }
+        /// <summary>Processes that encode the stream on the GPU (their use is not counted in other_enc).</summary>
+        public virtual string[] EncoderExes { get { return new[] { "vrserver.exe" }; } }
         /// <summary>The streamer's own PC process: streamer_cpu, streamer_mb, streamer_enc. Null when it lives in vrserver.</summary>
         public virtual string PcExe { get { return null; } }
         /// <summary>Process holding a TCP connection to the headset: the headset IP is its peer. Null when unknown (UDP only).</summary>
@@ -107,7 +107,7 @@ namespace VRPerformanceLogger
     {
         public override string Id { get { return "none"; } }
         public override string Name { get { return "none"; } }
-        public override string EncoderExe { get { return null; } }
+        public override string[] EncoderExes { get { return new string[0]; } }
         public override string HeadsetPeerExe { get { return null; } }
     }
 

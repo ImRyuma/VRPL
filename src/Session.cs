@@ -559,7 +559,8 @@ namespace VRPerformanceLogger
 
     internal static class Retention
     {
-        public static void Run(string dataDir, int days, long maxMB, string currentDir)
+        /// <summary>Disk budget and unfinished sessions. Only while nothing records: every session found is a finished or an interrupted one.</summary>
+        public static void Run(string dataDir, int days, long maxMB)
         {
             if (!Directory.Exists(SessionStore.Root(dataDir))) return;
             var all = SessionStore.All(dataDir);   // oldest first
@@ -568,7 +569,6 @@ namespace VRPerformanceLogger
             foreach (var p in all)
             {
                 string d = p.Value;
-                if (string.Equals(d, currentDir, StringComparison.OrdinalIgnoreCase)) continue;
                 DateTime t;
                 bool old = DateTime.TryParseExact(p.Key, "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t)
                            && (DateTime.Now - t).TotalDays > days;
@@ -578,11 +578,10 @@ namespace VRPerformanceLogger
             }
             // A session that was cut by a crash or a shutdown: its summary and sessions.csv row, and its raw logs compressed.
             foreach (var p in SessionStore.All(dataDir))
-                if (!string.Equals(p.Value, currentDir, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { Session.CloseInterrupted(dataDir, p.Value); } catch (Exception ex) { Log.ErrorOnce("interrupted:" + p.Value, "closing an interrupted session failed", ex); }
-                    Session.CompressRaw(p.Value);
-                }
+            {
+                try { Session.CloseInterrupted(dataDir, p.Value); } catch (Exception ex) { Log.ErrorOnce("interrupted:" + p.Value, "closing an interrupted session failed", ex); }
+                Session.CompressRaw(p.Value);
+            }
             string bg = Path.Combine(dataDir, "background");
             if (Directory.Exists(bg))
                 foreach (string f in Directory.GetFiles(bg, "events_*.jsonl"))

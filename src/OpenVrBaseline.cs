@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,8 +22,8 @@ namespace VRPerformanceLogger
     {
         const string SystemVersion = "IVRSystem_026", CompositorVersion = "IVRCompositor_029";
         const int AppBackground = 3;
-        const int FrameTimingSize = 192, CumulativeSize = 112, EventSize = 64, MaxFrames = 256;   // 144 Hz with a late tick still fits
-        const int VREvent_Quit = 700;
+        const int FrameTimingSize = 192, CumulativeSize = 112, EventSize = 64, MaxFrames = 256;   // more than the 128 SteamVR keeps
+        const int VREvent_Quit = 700, VREvent_EnterStandby = 106, VREvent_LeaveStandby = 107;
         // IVRSystem_026 function table
         const int SysGetFloatProp = 23, SysGetStringProp = 28, SysPollNextEvent = 30, SysAcknowledgeQuitExiting = 47;
         // IVRCompositor_029 function table
@@ -56,12 +57,15 @@ namespace VRPerformanceLogger
         readonly IntPtr ev = Marshal.AllocHGlobal(EventSize);
         uint lastFrameIndex;
         uint lastPid, lastSubmits;
+        readonly Stopwatch sinceRead = new Stopwatch();
         DateTime lastAttemptUtc = DateTime.MinValue;
         public string Status = "not connected";
         /// <summary>The headset's driver as SteamVR names it (Prop_TrackingSystemName_String), e.g. "vrlink" for Steam Link.</summary>
         public string HmdSystem, HmdModel, HmdMaker;
         public double DisplayHz = double.NaN;
         public bool Connected { get { return connected; } }
+        /// <summary>The headset sleeps (taken off): no new picture is normal.</summary>
+        public bool Standby;
 
         /// <summary>The SteamVR runtime folder from openvrpaths.vrpath, else Steam's default one.</summary>
         public static string RuntimeDir(string steamDir)
@@ -117,6 +121,7 @@ namespace VRPerformanceLogger
                 getCumulativeStats = Fn<GetCumulativeStatsFn>(cmp, CmpGetCumulativeStats);
                 lastFrameIndex = 0;
                 lastPid = 0;
+                Standby = false;
                 ReadHmd();
                 Status = "connected";
                 return true;
@@ -181,7 +186,10 @@ namespace VRPerformanceLogger
             {
                 while (pollNextEvent(ev, EventSize))
                 {
-                    if (Marshal.ReadInt32(ev, 0) == VREvent_Quit)
+                    int kind = Marshal.ReadInt32(ev, 0);
+                    if (kind == VREvent_EnterStandby) Standby = true;
+                    else if (kind == VREvent_LeaveStandby) Standby = false;
+                    else if (kind == VREvent_Quit)
                     {
                         try { acknowledgeQuit(); } catch { }
                         Disconnect();
@@ -189,12 +197,14 @@ namespace VRPerformanceLogger
                         return false;
                     }
                 }
+                double sec = sinceRead.IsRunning ? Math.Max(0.1, sinceRead.Elapsed.TotalSeconds) : 1;   // a late tick covers more than a second
+                sinceRead.Restart();
                 Marshal.WriteInt32(frames, 0, FrameTimingSize);
                 uint n = getFrameTimings(frames, MaxFrames);
                 // The compositor restarted (its frame numbers start again): read from here on, as on the first read.
                 if (n > 0 && lastFrameIndex != 0 && (uint)Marshal.ReadInt32(frames + (int)(n - 1) * FrameTimingSize, 4) < lastFrameIndex) lastFrameIndex = 0;
                 int count = 0, dropped = 0, mis = 0, reproj = 0, motion = 0, appFrames = 0;
-                double appGpu = 0, appGpuMax = double.NaN, cmpGpu = 0, cmpCpu = 0, interval = 0;
+                double appGpu = 0, appGpuMax = double.NaN, cmpGpu = 0, cmpCpu = 0, interval = 0, firstAt = 0, lastAt = 0;
                 uint newest = lastFrameIndex;
                 for (int i = 0; i < n; i++)
                 {
@@ -203,7 +213,9 @@ namespace VRPerformanceLogger
                     if (lastFrameIndex != 0 && index <= lastFrameIndex) continue;
                     if (index > newest) newest = index;
                     if (lastFrameIndex == 0) continue;   // first read: only remember where we are
-                    count++;
+                    Standby = false;
+                    lastAt = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(f, 24));
+                    if (count++ == 0) firstAt = lastAt;
                     int presents = Marshal.ReadInt32(f, 8);
                     mis += Marshal.ReadInt32(f, 12);
                     dropped += Marshal.ReadInt32(f, 16);
@@ -215,16 +227,17 @@ namespace VRPerformanceLogger
                     if (presents == 1)                    // first time this application frame is shown
                     {
                         appFrames++;
-                        double g = Single(f, 40);
+                        double g = Single(f, 32) + Single(f, 36);   // before and after its submit; offset 40 also counts the compositor
                         appGpu += g;
                         if (double.IsNaN(appGpuMax) || g > appGpuMax) appGpuMax = g;
                         interval += Single(f, 56);
                     }
                 }
+                // No new frame since the last read is a picture that stands still, not an unknown value.
+                if (lastFrameIndex != 0) row["vr_fps"] = Rate(count, sec, (int)n, firstAt, lastAt);
                 lastFrameIndex = newest;
                 if (count > 0)
                 {
-                    row["vr_fps"] = count;
                     row["vr_dropped"] = dropped;
                     row["vr_mispresent"] = mis;
                     row["vr_reproj"] = reproj;
@@ -240,7 +253,7 @@ namespace VRPerformanceLogger
                 }
                 getCumulativeStats(cumulative, CumulativeSize);
                 uint pid = (uint)Marshal.ReadInt32(cumulative, 0), submits = (uint)Marshal.ReadInt32(cumulative, 60);
-                if (pid != 0 && pid == lastPid && submits >= lastSubmits) row["vr_app_fps"] = submits - lastSubmits;
+                if (pid != 0 && pid == lastPid && submits >= lastSubmits) row["vr_app_fps"] = Math.Round((submits - lastSubmits) / sec);
                 lastPid = pid;
                 lastSubmits = submits;
                 if (++fills % 10 == 0)   // the streamer may change the refresh rate during a session
@@ -257,6 +270,15 @@ namespace VRPerformanceLogger
                 Disconnect();
             }
             return true;
+        }
+
+        /// <summary>
+        /// Frames per second from the new frames of a read. When every frame SteamVR keeps is new, some were lost: the times of
+        /// the first and last one tell the rate then.
+        /// </summary>
+        internal static double Rate(int fresh, double sec, int kept, double firstAt, double lastAt)
+        {
+            return Math.Round(fresh > 1 && fresh == kept && lastAt > firstAt ? (fresh - 1) / (lastAt - firstAt) : fresh / sec);
         }
 
         readonly float[] one = new float[1];

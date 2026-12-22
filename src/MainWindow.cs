@@ -206,7 +206,7 @@ namespace VRPerformanceLogger
             sampleBox.Maximum = 30;
             foreach (var l in new[] { sampleNote, managedLbl }) { l.AutoSize = true; l.ForeColor = T.Text2; l.BackColor = T.Card; l.Font = T.Small; }
             sampleNote.Margin = new Padding(D(10), D(8), 0, 0);
-            sampleNote.MaximumSize = new Size(D(300), 0);
+            sampleNote.MaximumSize = new Size(D(200), 0);   // what is left of the row at the default size; longer languages take two lines
             var sampleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, D(4), 0, D(4)), BackColor = T.Card, Anchor = AnchorStyles.Left };
             sampleRow.Controls.Add(sampleBox);
             sampleRow.Controls.Add(sampleNote);
@@ -412,9 +412,9 @@ namespace VRPerformanceLogger
             var vr = core.OpenVr;
             if (vr != null && vr.Connected) parts.Add(Texts.T("app.detail.steamvr_on"));
             else if (s == null) parts.Add(Texts.T("app.detail.steamvr_off"));
-            string world = s != null ? s.LastWorld : null;
-            if (world != null) parts.Add(world);
             if (s != null && s.Incidents > 0) parts.Add(Texts.T("app.detail.incidents", "n", s.Incidents));
+            string world = s != null ? s.LastWorld : null;
+            if (world != null) parts.Add(world);   // last: a long name is the one cut
             string detail = string.Join("  ·  ", parts);
             if (detail != status.Detail || title != status.Title || dot != status.Dot)
             {
@@ -578,8 +578,14 @@ namespace VRPerformanceLogger
             // Closing frees the window (no memory or timer while it is not shown); the logger keeps recording from the
             // notification area, and the tray builds the window again when it is opened.
             if (e.CloseReason == CloseReason.UserClosing && !tray.Quitting) tray.HiddenOnce();
-            timer.Stop();
             base.OnFormClosing(e);
+        }
+
+        /// <summary>Not in OnFormClosing: a Windows shutdown that the user cancels leaves the window open.</summary>
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            timer.Stop();
+            base.OnFormClosed(e);
         }
 
         protected override void Dispose(bool disposing)

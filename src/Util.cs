@@ -321,8 +321,8 @@ namespace VRPerformanceLogger
                     case "headset_ip": c.HeadsetIp = v; break;
                     case "ping_hz": if (int.TryParse(v, out n)) c.PingHz = Math.Max(0, Math.Min(10, n)); break;
                     case "hotkey": c.Hotkey = v; break;
-                    case "retention_days": if (int.TryParse(v, out n)) c.RetentionDays = n; break;
-                    case "max_total_mb": if (int.TryParse(v, out n)) c.MaxTotalMB = n; break;
+                    case "retention_days": if (int.TryParse(v, out n)) c.RetentionDays = n > 0 ? n : int.MaxValue; break;   // 0 = no limit
+                    case "max_total_mb": if (int.TryParse(v, out n)) c.MaxTotalMB = n > 0 ? n : int.MaxValue; break;
                     case "adb": c.Adb = v.ToLowerInvariant(); break;
                     case "adb_path": c.AdbPath = v; break;
                     case "adb_wifi": c.AdbWifi = v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase) || v.Equals("yes", StringComparison.OrdinalIgnoreCase); break;
@@ -447,6 +447,7 @@ namespace VRPerformanceLogger
                 case 0: return "normal exit";
                 case 1: return "exit code 1 (error, or killed)";
                 case 0xFFFFFFFF: return "exit code -1 (error, or killed)";
+                case 0xCFFFFFFF: return "hung, closed by Windows";
                 case 0xC0000005: return "access violation (crash)";
                 case 0xC0000409: return "fail-fast / stack buffer overrun (crash)";
                 case 0xC0000374: return "heap corruption (crash)";

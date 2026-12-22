@@ -54,7 +54,7 @@ namespace VRPerformanceLogger
         readonly NetSampler net = new NetSampler();
         readonly Nvml nvml = new Nvml();
         GpuSampler gpu;
-        CpuClock cpuClock;
+        volatile CpuClock cpuClock;
         readonly MetricsAggregator agg = new MetricsAggregator();
         readonly StreamerSource[] streamers = StreamerRegistry.All();
         volatile StreamerSource streamer;
@@ -75,6 +75,9 @@ namespace VRPerformanceLogger
         /// <summary>The last 10 seconds of the values the freeze detector compares against (UsualThenAdd).</summary>
         readonly Dictionary<string, Queue<double>> usual = new Dictionary<string, Queue<double>>();
         DateTime lastGpuFreezeUtc = DateTime.MinValue, lastFreezeUtc = DateTime.MinValue;
+        DateTime lastShownUtc = DateTime.MinValue, lastPingUtc = DateTime.MinValue;   // last picture shown by SteamVR, last ping answered
+        /// <summary>States already alerted (GPU hot, RAM low, VRAM full), until they end.</summary>
+        readonly HashSet<string> lasting = new HashSet<string>();
         readonly object tickLock = new object();
 
         Session session;
@@ -85,7 +88,6 @@ namespace VRPerformanceLogger
         DateTime lastProcListUtc = DateTime.MinValue, lastRetentionUtc = DateTime.MinValue;
         long ticks;
         bool firstTick = true;
-        double prevFps = double.NaN;
         DateTime noSessionBeforeUtc = DateTime.MinValue;
         volatile IPAddress headsetIp;
 
@@ -187,7 +189,7 @@ namespace VRPerformanceLogger
                 if (session != null) l.Raw = session.RawWriter(l.Id);
             }
             sys.StreamerExe = next.PcExe;
-            sys.EncoderExe = next.EncoderExe;
+            sys.EncoderExes = next.EncoderExes;
             encoderConfig = null;
             Log.Info("streamer: " + next.Name + " (" + why + ")");
             if (old == null && next.Id == "none" && Cfg.Streamer == "auto") return;   // nothing to tell before anything streams
@@ -202,8 +204,10 @@ namespace VRPerformanceLogger
             }
         }
 
-        void ChooseStreamer(List<ProcInfo> snap, DateTime utc)
+        void ChooseStreamer(List<ProcInfo> snap, DateTime utc, bool vr)
         {
+            // SteamVR just closed: what still runs in the background did not stream this session.
+            if (Cfg.Streamer == "auto" && streamer != null && session != null && !vr) return;
             if (streamer != null && (utc - lastStreamerCheckUtc).TotalSeconds < 5) return;
             lastStreamerCheckUtc = utc;
             var next = StreamerRegistry.Choose(Cfg.Streamer, streamers, snap, openvr.Connected ? openvr.HmdSystem : null);
@@ -246,7 +250,9 @@ namespace VRPerformanceLogger
             Log.Info(nvml.Init() ? "NVML: " + nvml.Name + ", driver " + nvml.Driver : "NVML not available (no NVIDIA GPU or driver)");
             try { gpu = new GpuSampler(); Log.Info("GPUs: " + gpu.Describe()); }
             catch (Exception ex) { Log.Error("GPU detection failed", ex); }
-            try { cpuClock = new CpuClock(); } catch (Exception ex) { Log.Error("CPU clock counter failed", ex); }
+            // Windows' performance counters take 1 to 4 s to open: nothing waits for them.
+            if (gpu != null && !nvml.Ok) gpu.LoadCounters();
+            ThreadPool.QueueUserWorkItem(x => { try { cpuClock = new CpuClock(); } catch (Exception ex) { Log.Error("CPU clock counter failed", ex); } });
             agg.SampleSec = Cfg.SampleSec;
             Log.Info("metrics rows every " + agg.SampleSec + " s");
             IPAddress ip;
@@ -271,13 +277,19 @@ namespace VRPerformanceLogger
             if (adb != null) adb.Stop();
             evw.Dispose();
             dumps.Dispose();
-            lock (tickLock)
+            // A tick stuck in SteamVR or a driver must not keep the program from quitting: the next start closes the session.
+            if (Monitor.TryEnter(tickLock, 5000))
             {
-                if (session != null) EndSession(DateTime.Now, reason, quick);
-                FlushEvents();
-                if (streamer != null) { try { streamer.Detach(); } catch { } }
-                openvr.Dispose();
+                try
+                {
+                    if (session != null) EndSession(DateTime.Now, reason, quick);
+                    FlushEvents();
+                    if (streamer != null) { try { streamer.Detach(); } catch { } }
+                    openvr.Dispose();
+                }
+                finally { Monitor.Exit(tickLock); }
             }
+            else Log.Warn("the recording loop does not answer: the session is left as it is");
             Log.Info("stopped (" + reason + ")");
         }
 
@@ -344,7 +356,7 @@ namespace VRPerformanceLogger
                     vrSinceUtc = DateTime.MinValue;
                     openvr.Disconnect();
                 }
-                ChooseStreamer(snap, utc);
+                ChooseStreamer(snap, utc, vr);
 
                 // VR without SteamVR: a game on the streamer's own OpenXR runtime (NewLink's Library) is recorded too.
                 bool xr = false;
@@ -393,10 +405,11 @@ namespace VRPerformanceLogger
                 FlushEvents();
                 RunPending(utc);
                 if (session != null && ticks % 5 == 0) session.Flush();
-                if ((utc - lastRetentionUtc).TotalHours >= 1)
+                // Not while recording: it reads every session's folder, seconds during which nothing would be recorded.
+                if (session == null && (utc - lastRetentionUtc).TotalHours >= 1)
                 {
                     lastRetentionUtc = utc;
-                    try { Retention.Run(DataDir, Cfg.RetentionDays, Cfg.MaxTotalMB, session != null ? session.Dir : null); }
+                    try { Retention.Run(DataDir, Cfg.RetentionDays, Cfg.MaxTotalMB); }
                     catch (Exception ex) { Log.ErrorOnce("retention", "retention failed", ex); }
                 }
             }
@@ -406,7 +419,7 @@ namespace VRPerformanceLogger
         void Record(Dictionary<string, double> row, List<ProcInfo> snap, DateTime now, DateTime utc, double dt)
         {
             var gpuByPid = nvml.ProcessUtil();
-            if (gpu != null) gpu.Sample(row, gpuByPid, !nvml.Ok);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
+            if (gpu != null) gpu.Sample(row, gpuByPid, nvml.NoLoad);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
             if (cpuClock != null) cpuClock.Sample(row);
             sys.Sample(snap, dt, row, gpuByPid);
             if (sys.OtherEncoders.Length > 0)
@@ -427,8 +440,11 @@ namespace VRPerformanceLogger
             // The streamer tells whether pictures go to the headset; without that, frames SteamVR's compositor shows.
             bool? said = null;
             try { said = streamer.IsStreaming(row); } catch (Exception ex) { Log.ErrorOnce("streamer.streaming", "streamer state failed", ex); }
+            // A picture that stands still for a few seconds is a freeze, not the end of the stream (unless the headset was taken off).
             double shownByCompositor;
-            row["streaming"] = (said ?? (row.TryGetValue("vr_fps", out shownByCompositor) && shownByCompositor > 0)) ? 1 : 0;
+            bool timed = row.TryGetValue("vr_fps", out shownByCompositor);
+            if (shownByCompositor > 0) lastShownUtc = utc;
+            row["streaming"] = (said ?? (timed && !openvr.Standby && (utc - lastShownUtc).TotalSeconds <= 10)) ? 1 : 0;
             row["span_s"] = 1;
             string line = Columns.Line(now, row);
             session.Observe(row);
@@ -470,6 +486,12 @@ namespace VRPerformanceLogger
                 UpdateHeadset();
                 s.StaticJson = CollectStatic(mid);
                 s.WriteSessionJson(null, null);
+                // The players already met first, so that the raw copy leaves their names out.
+                string vrcText = null;
+                var vrc = Sources.FirstOrDefault(x => x.Id == "vrchat");
+                try { if (vrc != null) vrcText = vrc.ReadTail(16 << 20); }
+                catch (Exception ex) { Log.ErrorOnce("vrcreplay", "VRChat log replay failed", ex); }
+                Parsers.LearnPlayers(vrcText);
                 foreach (var src in Sources)
                 {
                     var w = s.RawWriter(src.Id);
@@ -485,18 +507,14 @@ namespace VRPerformanceLogger
                 }
                 session = s;
                 CurrentSessionDir = s.Dir;
-                if (snap != null && snap.Any(p => string.Equals(p.Name, "VRChat.exe", StringComparison.OrdinalIgnoreCase)))
-                {
-                    var vrc = Sources.FirstOrDefault(x => x.Id == "vrchat");
-                    try { if (vrc != null) Parsers.ReplayVrChat(vrc.ReadTail(16 << 20)); }
-                    catch (Exception ex) { Log.ErrorOnce("vrcreplay", "VRChat log replay failed", ex); }
-                }
+                if (snap != null && snap.Any(p => string.Equals(p.Name, "VRChat.exe", StringComparison.OrdinalIgnoreCase))) Parsers.ReplayVrChat(vrcText);
                 try { if (streamer != null) streamer.OnSessionStart(mid); }
                 catch (Exception ex) { Log.ErrorOnce("streamer.start", "streamer session start failed", ex); }
+                RefreshStatic(s);   // with the settings the streamer just read
                 net.Reset();
                 usual.Clear();
+                lasting.Clear();
                 encoderConfig = null;   // every session tells its encoder settings
-                prevFps = double.NaN;
                 pinger.Enabled = true;
                 if (adb != null) adb.Active = true;
                 Emit("logger", "session_start", "info", sessionByRuntime ? (mid ? "recording started while an OpenXR game was already running" : "OpenXR game started, recording")
@@ -583,7 +601,7 @@ namespace VRPerformanceLogger
 
         public void After(double seconds, Action a) { pending.Add(new Pending { DueUtc = DateTime.UtcNow.AddSeconds(seconds), Run = a }); }
 
-        void RunPending(DateTime utc)
+        internal void RunPending(DateTime utc)
         {
             if (pending.Count == 0) return;
             var due = pending.Where(p => p.DueUtc <= utc).ToList();
@@ -654,21 +672,30 @@ namespace VRPerformanceLogger
             {
                 lock (state) state.Remove("vrc_players");
                 DateTime exitAt = DateTime.Now;
-                // A crash, or a close without VRChat's quit line (killed after a freeze): which avatar was loading? Its last log lines are read first.
-                if (crash || !Parsers.VrChatQuitSince(exitAt.AddSeconds(-120)))
+                // Its last log lines are read first: VRChat ends with code -1 even when it closes normally, only its quit line
+                // tells. A crash, or a close without that line (killed after a freeze): which avatar was loading?
+                After(3, () =>
                 {
-                    string how = crash ? "crashed: " + ExitCodes.Describe(code) : "closed without quitting";
-                    After(3, () => Parsers.ReportAvatarSuspects(exitAt, how));
-                }
+                    if (!crash && Parsers.VrChatQuitSince(exitAt.AddSeconds(-120))) return;
+                    Parsers.ReportAvatarSuspects(exitAt, crash ? "crashed: " + ExitCodes.Describe(code) : "closed without quitting");
+                    if (!crash && code.HasValue && code.Value != 0) QueueIncident("exit_vrchat", ExitDetail(name, pid, main, code, life), 2);
+                });
+                if (!crash) return;
             }
             var st = streamer;
             bool streamerProc = st != null && st.KeyProcesses.Contains(key);
             if (!(KeyProcs.Contains(key) || streamerProc) || (!main && !crash)) return;
-            string detail = Json.Obj("process", name, "pid", pid, "main", main, "exit_code", ExitCodes.Hex(code), "meaning", ExitCodes.Describe(code),
-                                     "lifetime_s", Math.Round(life.TotalSeconds));
+            string detail = ExitDetail(name, pid, main, code, life);
             if (crash) { QueueIncident("crash_" + Fmt.SafeName(key), detail, 5); return; }
             if (streamerProc && st.OnProcessExit(key, main, code, detail)) return;
-            if (code.HasValue && code.Value != 0) QueueIncident("exit_" + Fmt.SafeName(key), detail, 5);
+            // SteamVR's own processes end with code 1 when SteamVR is closed normally, with -1 when SteamVR kills them.
+            if (code.HasValue && code.Value != 0 && !(code.Value == 1 && KeyProcs.Contains(key))) QueueIncident("exit_" + Fmt.SafeName(key), detail, 5);
+        }
+
+        static string ExitDetail(string name, int pid, bool main, long? code, TimeSpan life)
+        {
+            return Json.Obj("process", name, "pid", pid, "main", main, "exit_code", ExitCodes.Hex(code), "meaning", ExitCodes.Describe(code),
+                            "lifetime_s", Math.Round(life.TotalSeconds));
         }
 
         /// <summary>Called on an event-log thread.</summary>
@@ -746,23 +773,28 @@ namespace VRPerformanceLogger
             return med;
         }
 
-        /// <summary>A freeze second within 5 s of the previous one belongs to the same freeze: one alert per freeze.</summary>
-        internal static bool SameFreeze(DateTime lastUtc, DateTime nowUtc) { return (nowUtc - lastUtc).TotalSeconds <= 5; }
+        /// <summary>A freeze second within 5 s of the previous one belongs to the same freeze: one alert per freeze (ticks are a few ms late).</summary>
+        internal static bool SameFreeze(DateTime lastUtc, DateTime nowUtc) { return (nowUtc - lastUtc).TotalSeconds < 5.5; }
 
         void Detect(Dictionary<string, double> row)
         {
-            // The streamer's frame rate, else the one SteamVR's compositor shows (any streamer).
-            double fps = Get(row, "drv_fps");
-            if (double.IsNaN(fps)) fps = Get(row, "vr_fps");
-            double streaming = Get(row, "streaming"), tx = Get(row, "net_tx_mbps");
-            double loss = Get(row, "ping_loss"), pmax = Get(row, "ping_max"), gap = Get(row, "pose_gap_ms");
+            // The lowest of the streamer's frame rate and the one SteamVR's compositor shows (any streamer).
+            double fps = Get(row, "drv_fps"), shown = Get(row, "vr_fps");
+            if (double.IsNaN(fps) || shown < fps) fps = shown;
+            double tx = Get(row, "net_tx_mbps"), loss = Get(row, "ping_loss"), pmax = Get(row, "ping_max"), gap = Get(row, "pose_gap_ms");
             double appGpu = Get(row, "vr_app_gpu_ms"), appGpuMax = Get(row, "vr_app_gpu_ms_max"), gpuUtil = Get(row, "gpu_util"), enc = Get(row, "enc_avg100_ms");
-            double txUsual = UsualThenAdd("tx", tx), appGpuUsual = UsualThenAdd("app_gpu", appGpu);
+            double skipNet = Get(row, "enc_skip_net"), queue = Get(row, "net_queue_ms");
+            // A headset that never answers pings (blocked, or another address) proves nothing by not answering.
+            if (pmax >= 0) lastPingUtc = DateTime.UtcNow;
+            else if ((DateTime.UtcNow - lastPingUtc).TotalSeconds > 10) loss = 0;
+            // What is usual starts with the stream: SteamVR alone runs at another rate, and a stream's first second is not whole.
+            if (Get(row, "streaming") != 1) usual.Clear();
+            double fpsUsual = UsualThenAdd("fps", fps), txUsual = UsualThenAdd("tx", tx), appGpuUsual = UsualThenAdd("app_gpu", appGpu);
             double gpuUsual = UsualThenAdd("gpu", gpuUtil), encUsual = UsualThenAdd("enc", enc);
-            if (streaming == 1)
+            if (Get(row, "streaming") == 1)
             {
                 bool gpuRecent = (DateTime.UtcNow - lastGpuFreezeUtc).TotalSeconds <= 5;
-                var fc = FreezeCause(fps, prevFps, tx, txUsual, loss, gap, appGpu, appGpuUsual, appGpuMax, gpuUtil, gpuUsual, enc, encUsual, gpuRecent);
+                var fc = FreezeCause(fps, fpsUsual, tx, txUsual, loss, pmax, gap, skipNet, queue, appGpu, appGpuUsual, appGpuMax, gpuUtil, gpuUsual, enc, encUsual, gpuRecent);
                 if (fc != null)
                 {
                     var f = fc.Value;
@@ -771,15 +803,22 @@ namespace VRPerformanceLogger
                     lastFreezeUtc = DateTime.UtcNow;
                     if (!sameFreeze)
                     {
-                        Emit("detector", "freeze_suspect", "warning", f.Value, null, 12, null, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual,
-                             "ping_loss", loss, "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
-                             "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual);
-                        if (session != null) session.FreezeSuspects++;
-                        LastFreezeLocal = DateTime.Now;
-                        LastFreezeText = f.Value;
-                        QueueIncident("freeze_suspect", Json.Obj("why", f.Value, "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss,
-                                                                 "ping_max", pmax, "pose_gap_ms", gap, "drv_fps", fps, "app_gpu_ms", appGpu, "gpu_util", gpuUtil,
-                                                                 "enc_ms", enc), 5);
+                        DateTime at = DateTime.Now;
+                        object[] why = { "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss, "ping_max", pmax,
+                                                 "pose_gap_ms", gap, "drv_fps", fps, "fps_usual", fpsUsual, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
+                                                 "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual };
+                        // Told one tick later: a game or SteamVR that closes also stops sending pictures. NewLink's live file only
+                        // goes stale after 4 s, so without another sign than the pictures, wait until it would have.
+                        After(f.Key == "game" ? 4.5 : 0.5, () =>
+                        {
+                            var last = LastRow;
+                            if (session == null || vrGoneSinceUtc != DateTime.MinValue || vrSinceUtc > DateTime.UtcNow || last == null || Get(last, "streaming") != 1) return;
+                            Emit("detector", "freeze_suspect", "warning", f.Value, null, 12, Fmt.Ts(at), why);
+                            session.FreezeSuspects++;
+                            LastFreezeLocal = at;
+                            LastFreezeText = f.Value;
+                            QueueIncident("freeze_suspect", Json.Obj(new object[] { "why", f.Value }.Concat(why).ToArray()), 4);
+                        });
                     }
                 }
                 if (pmax >= 60)
@@ -790,58 +829,68 @@ namespace VRPerformanceLogger
             }
             double t = Get(row, "gpu_temp");
             double hot = gpu != null && gpu.Main != null && !double.IsNaN(gpu.Main.TempWarnC) ? Math.Min(87, gpu.Main.TempWarnC) : 87;
-            if (t >= hot) Emit("detector", "gpu_hot", "warning", "GPU at " + Fmt.Num(t) + " C", null, 2, null);
+            Lasting("gpu_hot", t >= hot, t < hot - 3, "GPU at " + Fmt.Num(t) + " C");
             double ram = Get(row, "ram_free_mb");
-            if (ram < 1500) Emit("detector", "ram_low", "warning", "free RAM " + Fmt.Num(ram) + " MB", null, 2, null);
+            Lasting("ram_low", ram < 1500, ram > 2500, "free RAM " + Fmt.Num(ram) + " MB");
             double vram = Get(row, "vram_mb");
             double vramTotal = !double.IsNaN(nvml.VramTotalMB) ? nvml.VramTotalMB
                              : gpu != null && gpu.Main != null && !gpu.Main.Integrated && gpu.Main.DedicatedMB > 0 ? gpu.Main.DedicatedMB : double.NaN;
-            if (!double.IsNaN(vramTotal) && vram > 0.95 * vramTotal)
-                Emit("detector", "vram_full", "warning", "VRAM " + Fmt.Num(vram) + " of " + Fmt.Num(Math.Round(vramTotal)) + " MB", null, 2, null);
-            if (!double.IsNaN(fps)) prevFps = fps;
+            Lasting("vram_full", vram > 0.95 * vramTotal, vram < 0.9 * vramTotal, "VRAM " + Fmt.Num(vram) + " of " + Fmt.Num(Math.Round(vramTotal)) + " MB");
+        }
+
+        /// <summary>One event when a state begins, the next one only after it ended (metrics.csv has its values).</summary>
+        void Lasting(string kind, bool on, bool ended, string msg)
+        {
+            if (on) { if (lasting.Add(kind)) Emit("detector", kind, "warning", msg, null, 2, null); }
+            else if (ended) lasting.Remove(kind);
         }
 
         /// <summary>
-        /// A freeze suspect from one second of values and their usual level (median of the 10 seconds before), or null.
-        /// Key: the most likely cause (gpu, encoder, headset, network, unknown). Value: the message, cause first, then what
-        /// followed from it. A GPU overload (the game's GPU time per frame or the GPU load jumps) starves the encoder, and the
-        /// stream throughput then falls: it is reported as a GPU freeze, not as a network one.
+        /// A freeze suspect from one second of values and their usual level (median of the 10 seconds before), or null. A freeze
+        /// is seen on the picture: the frame rate must fall, or the headset stop answering. Key: the most likely cause (gpu,
+        /// encoder, headset, network, game). Value: the message, cause first, then what followed from it. A GPU overload
+        /// starves the encoder, and fewer pictures mean less throughput: neither is told as an encoder or a network freeze.
         /// </summary>
-        internal static KeyValuePair<string, string>? FreezeCause(double fps, double prevFps, double tx, double txUsual, double loss, double gap,
-            double appGpu, double appGpuUsual, double appGpuMax, double gpuUtil, double gpuUsual, double enc, double encUsual, bool gpuRecent)
+        internal static KeyValuePair<string, string>? FreezeCause(double fps, double fpsUsual, double tx, double txUsual, double loss, double pmax, double gap,
+            double skipNet, double queue, double appGpu, double appGpuUsual, double appGpuMax, double gpuUtil, double gpuUsual, double enc, double encUsual, bool gpuRecent)
         {
-            string gpuWhy = null, encWhy = null, headsetWhy = null;
+            // Under 15 the game starts, loads, or is still in the freeze already told.
+            double left = fpsUsual >= 15 ? fps / fpsUsual : double.NaN;
+            bool slow = left < 0.6;
             var effects = new List<string>();
-            if (!double.IsNaN(appGpuUsual) && appGpu >= 50 && appGpu >= 3 * appGpuUsual)
+            string encWhy = encUsual > 0 && enc >= 40 && enc >= 3 * encUsual
+                ? "encoding slowed from " + Fmt.Num(Math.Round(encUsual)) + " to " + Fmt.Num(Math.Round(enc)) + " ms per frame" : null;
+            string gpuWhy = null, netWhy = null, headsetWhy = null;
+            if (slow && appGpu >= 50 && appGpu >= 3 * appGpuUsual)
                 gpuWhy = "the game's GPU time per frame rose from " + Fmt.Num(Math.Round(appGpuUsual)) + " to " + Fmt.Num(Math.Round(appGpu)) + " ms";
-            else if (appGpuMax >= 250 && (double.IsNaN(appGpuUsual) || appGpuMax >= 10 * appGpuUsual))
+            else if (left < 0.8 && appGpuMax >= 250 && !(appGpuMax < 10 * appGpuUsual))
                 gpuWhy = "one frame took " + Fmt.Num(Math.Round(appGpuMax)) + " ms on the GPU"
                        + (double.IsNaN(appGpuUsual) ? "" : " (usually " + Fmt.Num(Math.Round(appGpuUsual)) + " ms)");
-            else if (!double.IsNaN(gpuUsual) && gpuUtil >= 98 && gpuUsual <= 75)
+            else if (slow && gpuUtil >= 98 && gpuUsual <= 75)
                 gpuWhy = "GPU load jumped from " + Fmt.Num(Math.Round(gpuUsual)) + " to " + Fmt.Num(Math.Round(gpuUtil)) + " %";
-            if (gpuWhy != null && gpuUtil >= 98 && !gpuWhy.StartsWith("GPU load")) gpuWhy += ", GPU at " + Fmt.Num(Math.Round(gpuUtil)) + " %";
-            if (!double.IsNaN(encUsual) && enc >= 40 && enc >= 3 * encUsual)
-                encWhy = "encoding slowed from " + Fmt.Num(Math.Round(encUsual)) + " to " + Fmt.Num(Math.Round(enc)) + " ms per frame";
-            // A lost ping waits 500 ms: 2 lost in one second is the whole second without an answer.
-            if (loss >= 2) headsetWhy = "headset missed " + Fmt.Num(loss) + " pings in one second";
+            else if ((left < 0.5 && gpuUtil >= 98) || (slow && encWhy != null && gpuUtil >= 95))
+                gpuWhy = "GPU at " + Fmt.Num(Math.Round(gpuUtil)) + " %";
+            if (gpuWhy != null && gpuUtil >= 98 && !gpuWhy.StartsWith("GPU")) gpuWhy += ", GPU at " + Fmt.Num(Math.Round(gpuUtil)) + " %";
+            if (loss >= 2 && double.IsNaN(pmax)) headsetWhy = "the headset answered no ping for a second";
             if (gap >= 250) headsetWhy = (headsetWhy != null ? headsetWhy + ", " : "") + "headset pose updates stalled for " + Fmt.Num(gap) + " ms";
-            // A throughput or frame rate drop alone must be deep to count as a freeze; once a cause is found, halving is enough
-            // to list it as a consequence.
-            bool txKnown = !double.IsNaN(txUsual) && txUsual > 20 && !double.IsNaN(tx);
-            string txWhy = txKnown && tx < 0.5 * txUsual
+            // Fewer pictures make less throughput: only the network's own signs accuse it.
+            if (loss >= 1 && headsetWhy == null) netWhy = Fmt.Num(loss) + " ping(s) lost";
+            else if (pmax >= 60) netWhy = "ping peaked at " + Fmt.Num(pmax) + " ms";
+            else if (skipNet >= 1) netWhy = "the network held back " + Fmt.Num(skipNet) + " picture(s)";
+            else if (queue >= 50) netWhy = Fmt.Num(Math.Round(queue)) + " ms of video waited for the network";
+            string txWhy = txUsual > 20 && tx < 0.5 * txUsual
                 ? "stream throughput fell from " + Fmt.Num(Math.Round(txUsual)) + " to " + Fmt.Num(Math.Round(tx, 1)) + " Mb/s" : null;
-            bool fpsKnown = !double.IsNaN(prevFps) && prevFps >= 20 && !double.IsNaN(fps);
-            string fpsWhy = fpsKnown && fps < 0.5 * prevFps ? "frame rate fell from " + Fmt.Num(prevFps) + " to " + Fmt.Num(fps) : null;
+            string fpsWhy = slow ? "frame rate fell from " + Fmt.Num(Math.Round(fpsUsual)) + " to " + Fmt.Num(Math.Round(fps)) : null;
 
             string cause, first;
             if (gpuWhy != null) { cause = "gpu"; first = "GPU overload: " + gpuWhy; if (encWhy != null) effects.Add(encWhy); }
-            else if (encWhy != null) { cause = "encoder"; first = "Encoder stall: " + encWhy; }
+            else if (slow && encWhy != null) { cause = "encoder"; first = "Encoder stall: " + encWhy; }
             else if (headsetWhy != null) { cause = "headset"; first = "Wi-Fi or headset: " + headsetWhy; }
-            else if (txKnown && tx < 0.2 * txUsual) { cause = "network"; first = "Network: " + txWhy; txWhy = null; }
-            else if (fpsKnown && prevFps >= 30 && fps < 5) { cause = "unknown"; first = "Freeze: " + fpsWhy; fpsWhy = null; }
+            else if (slow && netWhy != null && txWhy != null) { cause = "network"; first = "Network: " + netWhy; }
+            else if (left < 0.25) { cause = "game"; first = "Game or PC: " + fpsWhy + ", with no sign of a GPU, encoder or network problem"; fpsWhy = null; }
             else return null;
             // The encoder and the stream take a few seconds to recover from a GPU overload: still the same freeze.
-            if (gpuRecent && cause != "gpu" && cause != "headset") { cause = "gpu"; first = "After a GPU overload: " + first.Substring(first.IndexOf(": ") + 2); }
+            if (gpuRecent && cause != "gpu" && cause != "headset") { cause = "gpu"; first = "After a GPU overload: " + (fpsWhy ?? first.Substring(first.IndexOf(": ") + 2)); fpsWhy = null; }
             if (headsetWhy != null && cause != "headset") effects.Add(headsetWhy);
             if (txWhy != null) effects.Add(txWhy);
             if (fpsWhy != null) effects.Add(fpsWhy);
@@ -860,10 +909,13 @@ namespace VRPerformanceLogger
             int gap = kind == "user_mark" ? 10 : 120;
             DateTime last;
             if (lastIncident.TryGetValue(kind, out last) && (utc - last).TotalSeconds < gap) return;
-            if (session != null && session.Incidents >= 40 && kind != "user_mark") return;
+            // Freezes stop first, so that a crash late in a long session still gets its folder.
+            if (session != null && session.Incidents >= (kind == "freeze_suspect" ? 40 : 80) && kind != "user_mark") return;
             lastIncident[kind] = utc;
             After(delaySec, () => CaptureIncident(kind, detail, now));
         }
+
+        internal bool IncidentQueued(string kind) { return lastIncident.ContainsKey(kind); }   // self-test
 
         void CaptureIncident(string kind, string detail, DateTime trigger)
         {
@@ -926,7 +978,7 @@ namespace VRPerformanceLogger
                 foreach (string l in File.ReadAllLines(StateFile))
                 {
                     IPAddress ip;
-                    if (l.StartsWith("headset_ip=") && IPAddress.TryParse(l.Substring(11).Trim(), out ip)) return ip;
+                    if (l.StartsWith("headset_ip=") && IPAddress.TryParse(l.Substring(11).Trim(), out ip) && HeadsetFinder.IsLan(ip)) return ip;
                 }
             }
             catch { }

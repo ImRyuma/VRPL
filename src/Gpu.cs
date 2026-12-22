@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace VRPerformanceLogger
 {
@@ -182,21 +183,32 @@ namespace VRPerformanceLogger
         public readonly List<GpuAdapter> Adapters;
         public GpuAdapter Main { get { return Adapters.Count > 0 ? Adapters[0] : null; } }
         uint hMain;
-        bool perfOk = true, nodeOk = true, countersOk = true;
-        PerformanceCounterCategory engines, memory;
+        DateTime lastOpenUtc = DateTime.MinValue, lastCountersUtc = DateTime.MinValue;
+        bool perfOk = true, nodeOk = true, perfSeen, countersAsked;
+        PerformanceCounterCategory memory;
+        volatile PerformanceCounterCategory engines;   // set last, once both are open
         readonly Dictionary<string, CounterSample> lastEngine = new Dictionary<string, CounterSample>();
 
         public GpuSampler()
         {
             Adapters = Enumerate();
             if (Main != null) hMain = Open(Main.Luid);
-            try
+        }
+
+        /// <summary>Opens Windows' GPU counters in the background (1 to 4 s the first time); Sample uses them once they are ready.</summary>
+        public void LoadCounters()
+        {
+            if (countersAsked) return;
+            countersAsked = true;
+            ThreadPool.QueueUserWorkItem(x =>
             {
-                if (PerformanceCounterCategory.Exists("GPU Engine")) engines = new PerformanceCounterCategory("GPU Engine");
-                if (PerformanceCounterCategory.Exists("GPU Adapter Memory")) memory = new PerformanceCounterCategory("GPU Adapter Memory");
-            }
-            catch (Exception ex) { countersOk = false; Log.ErrorOnce("gpu-counters", "GPU performance counters unavailable", ex); }
-            if (engines == null) countersOk = false;
+                try
+                {
+                    if (PerformanceCounterCategory.Exists("GPU Adapter Memory")) memory = new PerformanceCounterCategory("GPU Adapter Memory");
+                    if (PerformanceCounterCategory.Exists("GPU Engine")) engines = new PerformanceCounterCategory("GPU Engine");
+                }
+                catch (Exception ex) { Log.ErrorOnce("gpu-counters", "GPU performance counters unavailable", ex); }
+            });
         }
 
         public string Describe()
@@ -221,21 +233,31 @@ namespace VRPerformanceLogger
                 var pd = new ADAPTER_PERFDATA();
                 if (Query(hMain, Q_PERFDATA, ref pd))
                 {
+                    perfSeen = true;
                     // Temperature is in tenths of a degree, Power in tenths of a percent of the board's limit; 0 means "not reported".
                     if (pd.Temperature > 0 && pd.Temperature < 2000) Put(row, "gpu_temp", pd.Temperature / 10.0);
                     if (pd.FanRPM > 0) Put(row, "gpu_fan_rpm", pd.FanRPM);
                     if (pd.Power > 0) Put(row, "gpu_pwr_pct", pd.Power / 10.0);
                     if (pd.MemoryFrequency > 0) Put(row, "mem_clk", pd.MemoryFrequency / 1e6);
                 }
-                else perfOk = false;   // driver older than WDDM 2.7 or not reporting it
+                else if (!perfSeen) perfOk = false;   // driver older than WDDM 2.7 or not reporting it
+                else { Close(hMain); hMain = 0; }   // it worked before: the driver restarted
+            }
+            else if (perfSeen && hMain == 0 && (DateTime.UtcNow - lastOpenUtc).TotalSeconds >= 10)
+            {
+                lastOpenUtc = DateTime.UtcNow;
+                var again = Enumerate().FirstOrDefault(a => a.VendorId == main.VendorId && a.DeviceId == main.DeviceId);
+                if (again != null) { main.Luid = again.Luid; hMain = Open(main.Luid); }   // a new driver gives the card a new id
             }
             if (hMain != 0 && nodeOk)
             {
                 var nd = new NODE_PERFDATA { NodeOrdinal = 0 };
                 if (Query(hMain, Q_NODEPERFDATA, ref nd) && nd.Frequency > 0) Put(row, "gpu_clk", nd.Frequency / 1e6);
-                else nodeOk = false;
+                else if (!perfSeen) nodeOk = false;
             }
-            if (countersOk && counters) SampleCounters(main, row, gpuByPid);
+            if (!counters) return;
+            LoadCounters();
+            if (engines != null) SampleCounters(main, row, gpuByPid);
         }
 
         static double VendorCode(string v)
@@ -253,6 +275,9 @@ namespace VRPerformanceLogger
             string tag = main.LuidTag.ToLowerInvariant();
             try
             {
+                // Read again after a pause: the difference would cover all of it.
+                if ((DateTime.UtcNow - lastCountersUtc).TotalSeconds > 5) lastEngine.Clear();
+                lastCountersUtc = DateTime.UtcNow;
                 var data = engines.ReadCategory();
                 var util = data["Utilization Percentage"];
                 if (util == null) return;

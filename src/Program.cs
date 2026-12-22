@@ -124,7 +124,7 @@ namespace VRPerformanceLogger
                     var tray = new TrayApp(core, cfg, opt.DurationSec, window, signals) { ShotFile = opt.Shot };
                     if (opt.OpenViewer) tray.OpenViewer(!opt.NoBrowser, null);
                     Application.Run(tray);
-                    core.Stop(tray.ExitReason, tray.QuickExit);
+                    core.Stop(tray.ExitReason, false);
                 }
             }
             return 0;
@@ -208,7 +208,7 @@ namespace VRPerformanceLogger
         int shown = -1;
         bool toldHidden;
         public string ExitReason = "logger closed by the user";
-        public bool QuickExit, Quitting;
+        public bool Quitting;
         /// <summary>--shot: saves a picture of the window a few seconds after start, then quits (README, checks).</summary>
         public string ShotFile;
         public const string OpenViewerEvent = @"Local\VRPerformanceLogger.OpenViewer";
@@ -234,7 +234,7 @@ namespace VRPerformanceLogger
             timer = new System.Windows.Forms.Timer { Interval = 2000 };
             timer.Tick += OnTick;
             timer.Start();
-            SystemEvents.SessionEnding += OnSessionEnding;
+            SystemEvents.SessionEnded += OnSessionEnded;
             if (showWindow) ShowWindow();
             else if (cfg.ManagedBy.Length == 0) icon.ShowBalloonTip(4000, "VR Performance Logger", Texts.T("app.tray.background"), ToolTipIcon.Info);
         }
@@ -315,10 +315,10 @@ namespace VRPerformanceLogger
             else if (durationSec > 0 && (DateTime.Now - started).TotalSeconds >= durationSec) { ExitReason = "test duration reached"; Quit(); }
         }
 
-        void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        /// <summary>Windows may end the process as soon as this returns: the session is closed here, not after the message loop.</summary>
+        void OnSessionEnded(object sender, SessionEndedEventArgs e)
         {
-            ExitReason = e.Reason == SessionEndReasons.SystemShutdown ? "Windows shutdown" : "Windows logoff";
-            QuickExit = true;
+            core.Stop(e.Reason == SessionEndReasons.SystemShutdown ? "Windows shutdown" : "Windows logoff", true);
             Quit();
         }
 
@@ -366,7 +366,7 @@ namespace VRPerformanceLogger
         protected override void ExitThreadCore()
         {
             Quitting = true;
-            SystemEvents.SessionEnding -= OnSessionEnding;
+            SystemEvents.SessionEnded -= OnSessionEnded;
             timer.Stop();
             if (window != null && !window.IsDisposed) window.Close();
             hotkey.Dispose();
@@ -500,6 +500,8 @@ namespace VRPerformanceLogger
             o.WriteLine("WDDM GPUs (any vendor): " + gs.Describe());
             var gr = new Dictionary<string, double>();
             var gp = new Dictionary<int, double[]>();
+            gs.LoadCounters();
+            Thread.Sleep(3000);   // opened in the background
             gs.Sample(gr, gp, true);
             Thread.Sleep(1000);
             gr = new Dictionary<string, double>();
@@ -656,11 +658,12 @@ namespace VRPerformanceLogger
 
             // config.ini
             string ini = Path.Combine(Path.GetTempPath(), "vrpl_selftest_" + Process.GetCurrentProcess().Id + ".ini");
-            File.WriteAllText(ini, "streamer = ALVR\nopenvr = off\nalvr_port = 8099\n");
+            File.WriteAllText(ini, "streamer = ALVR\nopenvr = off\nalvr_port = 8099\nretention_days = 0\nmax_total_mb = 0\n");
             var c1 = Config.Load(ini);
             File.WriteAllText(ini, "streamer = unknown\n");
             var c2 = Config.Load(ini);
             File.Delete(ini);
+            Check(o, "a disk budget of 0 means no limit", c1.RetentionDays == int.MaxValue && c1.MaxTotalMB == int.MaxValue);
             Check(o, "config.ini streamer, openvr, alvr_port", c1.Streamer == "alvr" && c1.OpenVr == "off" && c1.AlvrPort == 8099 && c2.Streamer == "auto",
                   c1.Streamer + "/" + c1.OpenVr + "/" + c1.AlvrPort + "/" + c2.Streamer);
 
@@ -729,6 +732,9 @@ namespace VRPerformanceLogger
             Check(o, "NewLink settings in sessions.csv", cells["resolution"] == "1632" && cells["bitrate_mbps"] == "150" && cells["codec"] == "hevc",
                   string.Join(", ", cells.Select(kv => kv.Key + "=" + kv.Value)));
 
+            var parsed = NewLinkStreamer.ParseSettings("refreshRate=90\r\neyeSize=2208\nmicDevice=Line = 1\n");
+            Check(o, "NewLink's settings file", parsed["eyeSize"] == "2208" && parsed["refreshRate"] == "90" && parsed["micDevice"] == "Line = 1");
+
             // PICO Connect (log formats of PICO Connect 10.6.6 / Streaming Service 2.2.4.4)
             var pico = all.OfType<PicoStreamer>().First();
             pico.Attach(core);
@@ -777,35 +783,60 @@ namespace VRPerformanceLogger
                   rep != null && rep.StartsWith("Avatar \"Crasher (by me)\" by Bad Maker, worn by Other, loaded 4 s before (still being built)")
                   && rep.Contains("\"Fox\" by Maker, worn by Someone, loaded 33 s before (117 MB, 9 particle systems, 7 audio sources, 1 colliders)")
                   && core.DrainEventsForTest().Any(e => e.Contains("\"kind\":\"avatar_suspect\"") && e.Contains("\"wearer\":\"Other\"")), rep);
+            // The same crash after a hang: VRChat wrote nothing for 3 minutes, then Windows closed it
+            rep = Parsers.ReportAvatarSuspects(new DateTime(2026, 12, 18, 22, 3, 40), "crashed: test");
+            Check(o, "after a hang, the avatars are counted from VRChat's last line", rep != null && rep.StartsWith("Avatar \"Crasher (by me)\" by Bad Maker"), rep);
+            core.DrainEventsForTest();
+            string nowTs = DateTime.Now.ToString("yyyy.MM.dd HH:mm:ss");
+            core.OnProcessExit("VRChat", 1, true, 0xFFFFFFFFL, TimeSpan.FromMinutes(5));
+            Parsers.VrChat(vrcLog, nowTs + " Debug      -  VRCApplication: HandleApplicationQuit at 241.401");   // read after the exit was seen
+            core.RunPending(DateTime.UtcNow.AddSeconds(4));
+            bool quiet = !core.DrainEventsForTest().Any(e => e.Contains("avatar_suspect")) && !core.IncidentQueued("exit_vrchat");
+            core.OnProcessExit("vrserver", 2, true, 1, TimeSpan.FromMinutes(5));
+            quiet &= !core.IncidentQueued("exit_vrserver");
+            core.OnProcessExit("vrserver", 2, true, 0xFFFFFFFFL, TimeSpan.FromMinutes(5));
+            Check(o, "a normal close of VRChat or SteamVR is no incident, a killed SteamVR is one", quiet && core.IncidentQueued("exit_vrserver"));
+            Parsers.LearnPlayers("2026.12.18 21:28:00 Debug      -  [Behaviour] OnPlayerJoined Some One (usr_0123abcd-0000)\r\n2026.12.18 21:28:00 Debug      -  [Behaviour] OnPlayerJoined Debug\n");
+            Check(o, "VRChat raw copy drops the lines a world writes with a player's name",
+                  !Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  Owner set to Some One")
+                  && !Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  [AssetBundleDownloadManager] [112] Unpacking Avatar (Fox by Maker)")
+                  && Parsers.VrChatRaw("2026.12.18 21:28:49 Debug      -  Owner set to Some Oneself"));
             Check(o, "VRChat closing cleanly is told apart from a crash", Parsers.VrChatQuitSince(new DateTime(2026, 12, 18, 21, 29, 0)));
 
-            // Freeze causes (values of a real GPU freeze: the game's GPU time and the GPU load jump, the encoder and the stream follow)
-            var gpuF = Core.FreezeCause(8, 22, 14.85, 60, 0, double.NaN, 133, 16, 135, 100, 38, 149, 9, false);
-            Check(o, "a GPU overload is reported as one, the throughput drop as its consequence", gpuF != null && gpuF.Value.Key == "gpu"
-                  && gpuF.Value.Value.StartsWith("GPU overload: the game's GPU time per frame rose from 16 to 133 ms, GPU at 100 %")
-                  && gpuF.Value.Value.Contains("encoding slowed from 9 to 149 ms") && gpuF.Value.Value.Contains("stream throughput fell"),
-                  gpuF == null ? "null" : gpuF.Value.Key + ": " + gpuF.Value.Value);
-            var gpuLoadF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, double.NaN, double.NaN, double.NaN, 100, 40, double.NaN, double.NaN, false);
-            Check(o, "a GPU load jump alone is a GPU freeze", gpuLoadF != null && gpuLoadF.Value.Key == "gpu", gpuLoadF == null ? "null" : gpuLoadF.Value.Value);
-            var encF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 80, 9, false);
-            Check(o, "an encoder stall without GPU load is an encoder freeze", encF != null && encF.Value.Key == "encoder", encF == null ? "null" : encF.Value.Value);
-            var netF = Core.FreezeCause(30, 30, 5, 80, 0, double.NaN, 12, 12, 15, 40, 40, 9, 9, false);
-            Check(o, "a throughput drop alone is a network freeze", netF != null && netF.Value.Key == "network" && netF.Value.Value.StartsWith("Network: stream throughput fell"),
-                  netF == null ? "null" : netF.Value.Value);
-            Check(o, "a steady second is no freeze", Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 9, 9, false) == null);
-            var wifiF = Core.FreezeCause(30, 30, 5, 80, 2, double.NaN, 12, 12, 15, 40, 40, 9, 9, false);
-            Check(o, "a second without ping answers (2 lost at 500 ms) is a Wi-Fi or headset freeze", wifiF != null && wifiF.Value.Key == "headset",
-                  wifiF == null ? "null" : wifiF.Value.Value);
-            var hitchF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 16, 16, 459, 40, 40, 9, 9, false);
-            Check(o, "one very slow GPU frame is a GPU stutter", hitchF != null && hitchF.Value.Key == "gpu"
-                  && hitchF.Value.Value == "GPU overload: one frame took 459 ms on the GPU (usually 16 ms)", hitchF == null ? "null" : hitchF.Value.Value);
+            // Freeze causes, from one second of values. Order: fps, usual; throughput, usual; pings lost, slowest; pose gap; pictures held
+            // back, queue; game GPU ms, usual, worst; GPU %, usual; encode ms, usual; just after a GPU freeze.
+            double no = double.NaN;
+            Func<KeyValuePair<string, string>?, string> say = f => f == null ? "none" : f.Value.Key + ": " + f.Value.Value;
+            Action<string, KeyValuePair<string, string>?, string> freeze = (what, f, want) => Check(o, what, say(f).StartsWith(want), say(f));
+            freeze("a GPU overload is reported as one, the encoder and the throughput as its consequences",
+                Core.FreezeCause(8, 72, 14.85, 60, 0, 3, no, 0, 0, 133, 16, 135, 100, 38, 149, 9, false),
+                "gpu: GPU overload: the game's GPU time per frame rose from 16 to 133 ms, GPU at 100 %. Then: encoding slowed from 9 to 149 ms per frame; stream throughput fell");
+            freeze("a GPU load jump with a steady picture is no freeze", Core.FreezeCause(35, 36, 60, 60, 0, 3, no, 0, 0, no, no, no, 100, 40, no, no, false), "none");
+            freeze("a GPU load jump with fewer pictures is a GPU freeze", Core.FreezeCause(18, 36, 60, 60, 0, 3, no, 0, 0, no, no, no, 100, 40, no, no, false), "gpu: GPU overload: GPU load jumped");
+            freeze("a slow encoder on a full GPU is a GPU freeze", Core.FreezeCause(20, 36, 60, 60, 0, 3, no, 0, 0, 20, 18, 25, 97, 90, 80, 9, false), "gpu: GPU overload: GPU at 97 %");
+            freeze("an encoder stall without GPU load is an encoder freeze", Core.FreezeCause(20, 72, 60, 60, 0, 3, no, 0, 0, 12, 12, 15, 40, 40, 80, 9, false), "encoder: ");
+            freeze("fewer pictures and less throughput with good pings is the game, not the network",
+                Core.FreezeCause(10, 72, 5, 80, 0, 3, no, 0, 0, 12, 12, 15, 40, 40, 9, 9, false), "game: ");
+            freeze("fewer pictures, less throughput and slow pings is the network", Core.FreezeCause(20, 72, 5, 80, 0, 180, no, 0, 0, 12, 12, 15, 40, 40, 9, 9, false), "network: Network: ping peaked");
+            freeze("a steady second is no freeze", Core.FreezeCause(72, 72, 60, 60, 0, 3, no, 0, 0, 12, 12, 15, 40, 40, 9, 9, false), "none");
+            freeze("a throughput drop alone is no freeze", Core.FreezeCause(72, 72, 5, 60, 0, 3, no, 0, 0, 12, 12, 15, 40, 40, 9, 9, false), "none");
+            freeze("two lost pings among good ones are no freeze", Core.FreezeCause(72, 72, 60, 60, 2, 4, no, 0, 0, 12, 12, 15, 40, 40, 9, 9, false), "none");
+            freeze("a second without any ping answer is a Wi-Fi or headset freeze", Core.FreezeCause(72, 72, 5, 80, 2, no, no, 0, 0, 12, 12, 15, 40, 40, 9, 9, false), "headset: ");
+            freeze("one very slow GPU frame that costs pictures is a GPU stutter", Core.FreezeCause(50, 72, 60, 60, 0, 3, no, 0, 0, 16, 16, 459, 40, 40, 9, 9, false),
+                "gpu: GPU overload: one frame took 459 ms on the GPU (usually 16 ms)");
+            freeze("a game that starts is no freeze", Core.FreezeCause(1, 2, 5, 80, 0, 3, no, 0, 0, 300, 1, 400, 100, 10, 112, 0, false), "none");
+            freeze("an encoder stall right after a GPU overload stays a GPU freeze", Core.FreezeCause(20, 72, 60, 60, 0, 3, no, 0, 0, 12, 12, 15, 40, 40, 80, 9, true), "gpu: After a GPU overload: ");
             var t0 = new DateTime(2026, 12, 19, 3, 10, 36, DateTimeKind.Utc);
             Check(o, "freeze seconds within 5 s make one alert, a later one a new alert",
-                  Core.SameFreeze(t0, t0.AddSeconds(1)) && Core.SameFreeze(t0, t0.AddSeconds(5)) && !Core.SameFreeze(t0, t0.AddSeconds(8))
+                  Core.SameFreeze(t0, t0.AddSeconds(1)) && Core.SameFreeze(t0, t0.AddSeconds(5.02)) && !Core.SameFreeze(t0, t0.AddSeconds(8))
                   && !Core.SameFreeze(DateTime.MinValue, t0));
-            var afterF = Core.FreezeCause(30, 30, 60, 60, 0, double.NaN, 12, 12, 15, 40, 40, 80, 9, true);
-            Check(o, "an encoder stall right after a GPU overload stays a GPU freeze", afterF != null && afterF.Value.Key == "gpu"
-                  && afterF.Value.Value.StartsWith("After a GPU overload: encoding slowed"), afterF == null ? "null" : afterF.Value.Value);
+            Check(o, "PICO lines with the serial, an id or a token are left out", PicoStreamer.HasIds("connect PA0000TEST0000001 ok") && PicoStreamer.HasIds("x token: 12")
+                  && PicoStreamer.Clean("lost PA0000TEST0000001") == "lost <serial>" && PicoStreamer.Clean("token=1 PA0000TEST0000001") == null
+                  && PicoStreamer.HasIds("\"device_id\":1") && !PicoStreamer.HasIds("OnPeerError: connection reset"));
+            Check(o, "frame rates stay per second after a late tick", OpenVrBaseline.Rate(90, 1.0003, 128, 0, 1) == 90 && OpenVrBaseline.Rate(180, 2, 256, 0, 2) == 90
+                  && OpenVrBaseline.Rate(128, 8.1, 128, 10, 10 + 127 / 90.0) == 90 && OpenVrBaseline.Rate(0, 1, 128, 0, 0) == 0);
+            Check(o, "only LAN addresses are taken for the headset", new[] { "192.168.1.9", "10.0.0.2", "172.20.0.4", "169.254.1.1" }.All(a => HeadsetFinder.IsLan(IPAddress.Parse(a)))
+                  && !new[] { "8.8.8.8", "172.32.0.1", "127.0.0.1" }.Any(a => HeadsetFinder.IsLan(IPAddress.Parse(a))));
             Check(o, "PICO streaming follows its driver's frame rate", pico.IsStreaming(pr) == true);
             pico.PsServer(svc, "[2026-11-21 05:48:49.000] [PSS] [info] [12024|50060]encoder.cpp:99 SetEncoderParam: codec_config codec_type= 2,codec_mode= 0,w= 1472,h= 1472,bps= 76800,fps= 90,color_format= 0,bitrate_mode= 2,slice_enabled= 0");
             Check(o, "PICO encoder settings", core.GetState("enc_cfg_w", 0) == 1472 && core.GetState("enc_cfg_kbps", 0) == 76800 && core.GetState("enc_cfg_codec", 0) == 2, core.DumpState());

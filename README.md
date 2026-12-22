@@ -63,8 +63,8 @@ the events around that moment. The summary line shows the streamer and its strea
 
 - Tick curves on the left; click a curve name to show its scale on the axis.
 - Wheel: zoom, drag: move, double-click: whole session, buttons: whole / 30 / 5 / 1 min around the cursor.
-- Move the mouse to read values; click to pin the cursor, Esc to release it; arrow keys move it by 1 s (Shift: 10 s).
-- Triangles above the chart mark your Ctrl+Alt+M marks, freeze alerts, incidents, crashes, settings, streamer and
+- Move the mouse to read values; click to pin the cursor, Esc to release it; arrow keys move it by one row (Shift: 10 s).
+- Triangles above the chart mark your Ctrl+Alt+M marks, crashes, freeze alerts, incidents, settings, streamer and
   world changes; hover for details, click to jump there.
 - Curves with no value in the session are greyed out: the streamer or the hardware does not give that measure (hover
   for the reason).
@@ -126,12 +126,12 @@ values. With `auto` (the default) the logger checks every 5 seconds:
 4. else `none`.
 
 A change is recorded as a `logger/streamer` event. While SteamVR runs, `auto` does not fall back to `none` because a
-streamer process restarted. Set the streamer explicitly when several are installed and the wrong one is picked (for
+streamer process restarted, and once SteamVR has closed the session keeps its streamer. Set the streamer explicitly when several are installed and the wrong one is picked (for
 example PICO's Streaming Service often keeps running in the background).
 
 | Streamer | Where its values come from | Status |
 |---|---|---|
-| **NewLink** (`newlink`) | `%LOCALAPPDATA%\NewLink\driver-live.json`, replaced once a second by NewLink's SteamVR driver, and `runtime-live.json` (same format plus `game`) by its OpenXR runtime server, for games started from NewLink's Library without SteamVR: a session is recorded while such a game runs; `live\newlink-headset.json` in the default data folder, written by the NewLink PC app with the NewLink headset app's values; `driver_newlink.*` in SteamVR's settings; `sample_sec` from the default data folder's `settings.ini` | complete |
+| **NewLink** (`newlink`) | `%LOCALAPPDATA%\NewLink\driver-live.json`, replaced once a second by NewLink's SteamVR driver, and `runtime-live.json` (same format plus `game`) by its OpenXR runtime server, for games started from NewLink's Library without SteamVR: a session is recorded while such a game runs; `live\newlink-headset.json` in the default data folder, written by the NewLink PC app with the NewLink headset app's values; the stream's settings from `%LOCALAPPDATA%\NewLink\driver-settings.txt` at the start of the session (older versions: `driver_newlink.*` in SteamVR's settings); `sample_sec` from the default data folder's `settings.ini` | complete |
 | **PICO Connect** (`pico`) | PICO Connect's own log files only: `C:\Program Files\Streaming Service\ps_server.log`, `%APPDATA%\PICO Connect\openvr_driver\driver_pico.log`, `logs\pico_connect*.log`, `logs\pico_connect_sdk.log`, `openvr_app\PICOConnect.log`; `settings.json`, `version.txt`; over adb, PICO's headset app `TryToSendStatics` lines. Formats of PICO Connect 10.6.6 / Streaming Service 2.2.4.4 | complete (nothing of PICO is shipped or loaded) |
 | **ALVR** (`alvr`) | The dashboard's local WebSocket `ws://127.0.0.1:8082/api/events` (port: `alvr_port`), read only, with the `X-ALVR` header ALVR requires: `GraphStatistics` (per frame) and `StatisticsSummary` (each second) events, and its warning and error log events | statistics complete; TODO: ALVR's `session.json` settings for `sessions.csv`, headset IP over UDP |
 | **Virtual Desktop** (`vd`) | Detection, `VirtualDesktop.Streamer.exe` CPU / memory / encoder use, its crashes, headset IP from its TCP connection. Its statistics are only shown in the headset's overlay: no documented log or local API was found | partial; TODO: stream statistics if VD ever exposes them, crash dump folder; VDXR (its OpenXR runtime) bypasses SteamVR, so such sessions are not recorded |
@@ -180,7 +180,7 @@ The other columns are the same for every streamer:
 | `time`, `ms`, `span_s` | local time, Unix epoch in ms (middle of the row), seconds the row covers (`sample_sec`) |
 | `vr_fps`, `vr_app_fps` | frames SteamVR's compositor timed in the second, frames the VR application submitted |
 | `vr_dropped`, `vr_mispresent`, `vr_reproj`, `vr_motion` | frames the application missed, frames presented late, frames reprojected because the application was late (CPU or GPU), frames shown with motion smoothing |
-| `vr_app_gpu_ms`, `vr_app_gpu_ms_max` | application GPU time per frame, mean and slowest frame |
+| `vr_app_gpu_ms`, `vr_app_gpu_ms_max` | application GPU time per frame, mean and slowest frame (up to 2.3.0 it also counted SteamVR's compositor) |
 | `vr_cmp_gpu_ms`, `vr_cmp_cpu_ms`, `vr_frame_ms`, `vr_hz` | compositor GPU and CPU time, application frame interval, display refresh rate |
 | `hmd_temp_c`, `hmd_load`, `hmd_app_fps`, `hmd_stale`, `hmd_tear`, `hmd_cpu_lvl`, `hmd_gpu_lvl`, `hmd_cpu_pct`, `hmd_gpu_pct`, `hmd_ctl_left`, `hmd_ctl_right` | over adb only: Android thermal zones and load; Meta's `VrApi` line (Quest) and VIVE's `VRMetric` frame rate; controller batteries |
 | `ping_avg`, `ping_max`, `ping_loss` | ping to the headset, 4 per second |
@@ -206,7 +206,7 @@ statistics always use every second.
 | `headset_ip` | `auto` | read from the streamer's TCP connection to the headset; set it for UDP-only streamers (Steam Link, ALVR without TCP) to get ping and adb over Wi-Fi |
 | `ping_hz` | `4` | pings per second to the headset (0 disables) |
 | `hotkey` | `Ctrl+Alt+M` | "mark an issue now" |
-| `retention_days`, `max_total_mb` | `120`, `8000` | disk budget: older sessions are deleted first |
+| `retention_days`, `max_total_mb` | `120`, `8000` | disk budget: older sessions are deleted first (0 = no limit) |
 | `adb`, `adb_path`, `adb_wifi` | `auto`, platform-tools path, `true` | optional headset statistics over adb (developers) |
 | `session_end_grace_sec` | `20` | seconds without `vrserver.exe` before a session closes |
 | `sample_sec` | `1` | seconds per `metrics.csv` row, 1 to 30 |
@@ -237,25 +237,32 @@ logger.log                        the logger's own log
 Sessions recorded by older versions (`sessions\<yyyyMMdd_HHmmss>\`) move into their day folder when the logger or the viewer
 starts. One still held open by an older logger stays where it is, is read there, and moves at the next start.
 
-A session cut by a crash, a power loss or a killed logger is closed at the next start of the logger (and every hour):
+A session cut by a crash, a power loss or a killed logger is closed at the next start of the logger (or, if it starts in the middle of a session, after that session):
 its `session.json` says `"status": "interrupted"`, with the end taken from its last metrics row or event, and
 `sessions.csv` gets a row with what its files tell (length, streamer, frame rates, freezes, incidents, crashes).
 
 An incident folder is written a few seconds after: a crash exit code of a VR or streamer process, a new crash dump, a
-display driver reset or WHEA error, a crash or hang reported by Windows, a suspected freeze, or a user mark.
+display driver reset or WHEA error, a crash or hang reported by Windows, a VR or streamer process killed or closed
+abnormally, a suspected freeze, or a user mark. Once a session has 40 of them, freezes no longer add one, and nothing but
+your marks does after 80.
 
 A freeze alert compares each second with the 10 seconds before and names the most likely cause first, then what
-followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `unknown`). One freeze makes one alert: freeze
-seconds less than 5 s apart belong to the same freeze.
+followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `game`). It needs a picture that slows down (the
+lower of the streamer's and SteamVR's frame rates, against its usual level) or a headset that stops answering pings it answered before; a game that
+starts, loads or closes is no freeze. One freeze makes one alert: freeze seconds up to 5 s apart belong to the same freeze.
 
-- **GPU overload**: the game's GPU time per frame triples to 50 ms or more, one frame takes 250 ms or more on the GPU,
-  or the GPU load jumps to 98 % or more. The encoder then waits for the GPU and the stream throughput falls: these are
-  listed as consequences, and the next 5 seconds stay part of the same freeze.
-- **Encoder stall**: the encode time triples to 40 ms or more while the GPU is fine.
-- **Wi-Fi or headset**: 2 pings lost in one second (each waits 500 ms: the whole second without an answer), or pose
-  updates stalled for 250 ms or more.
-- **Network**: the stream throughput falls under a fifth of its usual level with none of the above.
-- **Freeze**: the frame rate (the streamer's, else SteamVR's) falls from 30 or more to under 5 with none of the above.
+- **GPU overload**: with under 60 % of the usual pictures, the game's GPU time per frame triples to 50 ms or more, the GPU
+  load jumps to 98 % or more, or the encoder slows down on a GPU at 95 % or more; with under 50 %, a GPU at 98 % is enough; with
+  under 80 %, one frame that takes 250 ms or more on the GPU. The encoder then waits for the GPU and the stream throughput
+  falls: these are listed as consequences, and the next 5 seconds stay part of the same freeze.
+- **Encoder stall**: under 60 % of the usual pictures and the encode time triples to 40 ms or more while the GPU is under 95 %.
+- **Wi-Fi or headset**: no ping answered for a whole second, or pose updates stalled for 250 ms or more.
+- **Network**: under 60 % of the usual pictures, the stream throughput halves, and the network itself shows trouble: a lost
+  ping, a ping of 60 ms or more, pictures held back, or 50 ms of video waiting.
+- **Game or PC**: under 25 % of the usual pictures with none of the above (loading, processor, SteamVR). Told about 5 s
+  later, once it is sure that the game did not just close.
+
+GPU temperature, memory and video memory alerts are given once, when the state begins.
 
 When VRChat crashes, or closes without writing its quit line (killed after a freeze), an `avatar_suspect` event (viewer
 marker "Avatar suspected of a crash") names the avatars VRChat loaded in the 2 minutes before: first the one it was still
@@ -271,9 +278,10 @@ Sessions recorded by 1.x open in the viewer as before (their summary reads NewLi
 ## Privacy
 
 Everything stays in the data folder. VRChat lines that carry other players' names or IDs, and the headset serial, are
-kept out of the raw logs and events, and so are the PICO Connect lines that carry account, PC or device ids. The one
+kept out of the raw logs and events, and so are the PICO Connect lines that carry account, PC or device ids or tokens. World
+names are kept as they are. The one
 exception is the avatar report after a VRChat crash, which names the avatars' authors and the players who wore them, so
-that you can block or report a crasher. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
+that you can block or report a crasher. A name is recognised once VRChat's log has announced the player. The viewer only listens on 127.0.0.1 with a random key. The ALVR source only reads ALVR's local events;
 nothing is ever sent to a streamer.
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or
@@ -307,7 +315,7 @@ VRPL started inside NewLink and is the logger NewLink ships. NewLink does not ke
 SHA-256 in NewLink's `tools/vrpl.json`, puts it next to `NewLink.exe` (`logger\`) and sets `streamer = newlink`,
 `managed_by = NewLink` and `adb_wifi = false` in its `config.ini`.
 
-- NewLink writes `driver-live.json`, `runtime-live.json`, `live\newlink-headset.json` and `settings.ini` (`sample_sec`); the NewLink source
+- NewLink writes `driver-live.json`, `runtime-live.json`, `live\newlink-headset.json` `driver-settings.txt` and `settings.ini` (`sample_sec`); the NewLink source
   (`src/Streamers/NewLink*.cs`) reads them. A change to one of these formats is made in both repositories together,
   and the NewLink source keeps reading the previous format until every NewLink release in use writes the new one.
 - NewLink starts the logger without arguments, stops it through `Local\VRPerformanceLogger.Stop`, and opens the viewer
