@@ -264,9 +264,10 @@ starts, loads or closes is no freeze. One freeze makes one alert: freeze seconds
 
 GPU temperature, memory and video memory alerts are given once, when the state begins.
 
-A **GPU held back** alert (`gpu_held`, NVIDIA only) comes once per session, when for 3 minutes a power or temperature limit
-keeps the GPU under 70 % of its top clock while the game shows under 80 % of the headset's rate: a laptop left in a balanced
-or quiet mode, a weak charger, or poor cooling. A GPU at its normal power limit keeps a higher clock and gives no alert.
+A **GPU held back** alert (`gpu_held`, NVIDIA with SteamVR only) comes once per session, when over the last 3 minutes the
+driver reported a limit for 80 % of the time and the GPU was too slow for the headset's rate for a quarter of it. The limits:
+temperature, hardware protection, or a power limit under 60 % of what the GPU accepts (a laptop left in a balanced or quiet
+mode, a weak charger). It uses no clock speed, which differs per GPU. A GPU at its normal power limit gives no alert.
 
 When VRChat crashes, or closes without writing its quit line (killed after a freeze), an `avatar_suspect` event (viewer
 marker "Avatar suspected of a crash") names the avatars VRChat loaded in the 2 minutes before: first the one it was still
