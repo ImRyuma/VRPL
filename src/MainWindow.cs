@@ -434,11 +434,15 @@ namespace VRPerformanceLogger
             }
             shownRow = row;
 
-            bool showFreeze = s != null && core.LastFreezeText != null && core.LastFreezeLocal >= s.Start;
+            // The latest alert of this session: a freeze, or a GPU held back.
+            bool held = core.GpuHeldText != null && core.GpuHeldLocal > core.LastFreezeLocal;
+            string alert = held ? core.GpuHeldText : core.LastFreezeText;
+            DateTime alertAt = held ? core.GpuHeldLocal : core.LastFreezeLocal;
+            bool showFreeze = s != null && alert != null && alertAt >= s.Start;
             if (showFreeze)
             {
-                string head = Texts.T("app.freeze.last", "time", core.LastFreezeLocal.ToString("HH:mm:ss"));
-                if (head != freeze.Head || core.LastFreezeText != freeze.Body) { freeze.Head = head; freeze.Body = core.LastFreezeText; freeze.Invalidate(); }
+                string head = Texts.T(held ? "app.gpu_held" : "app.freeze.last", "time", alertAt.ToString("HH:mm:ss"));
+                if (head != freeze.Head || alert != freeze.Body) { freeze.Head = head; freeze.Body = alert; freeze.Invalidate(); }
             }
             if (freeze.Visible != showFreeze) { freeze.Visible = showFreeze; live.PerformLayout(); }
 

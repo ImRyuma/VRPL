@@ -28,6 +28,7 @@ namespace VRPerformanceLogger
         [DllImport(Dll)] static extern int nvmlDeviceGetPowerUsage(IntPtr d, out uint milliwatts);
         [DllImport(Dll)] static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr d, out uint milliwatts);
         [DllImport(Dll)] static extern int nvmlDeviceGetClockInfo(IntPtr d, int type, out uint mhz);
+        [DllImport(Dll)] static extern int nvmlDeviceGetMaxClockInfo(IntPtr d, int type, out uint mhz);
         [DllImport(Dll)] static extern int nvmlDeviceGetMemoryInfo(IntPtr d, out Mem m);
         [DllImport(Dll)] static extern int nvmlDeviceGetPerformanceState(IntPtr d, out int pstate);
         [DllImport(Dll)] static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr d, out ulong reasons);
@@ -39,6 +40,7 @@ namespace VRPerformanceLogger
         public string Driver = "";
         public double PowerLimitW = double.NaN;
         public double VramTotalMB = double.NaN;
+        public double MaxClockMhz = double.NaN;
         readonly HashSet<string> off = new HashSet<string>();
         ulong lastProcTs;
         bool loadSeen;
@@ -60,6 +62,7 @@ namespace VRPerformanceLogger
                 if (nvmlSystemGetDriverVersion(sb, 80) == 0) Driver = sb.ToString();
                 uint mw;
                 if (nvmlDeviceGetEnforcedPowerLimit(dev, out mw) == 0) PowerLimitW = mw / 1000.0;
+                if (nvmlDeviceGetMaxClockInfo(dev, 0, out mw) == 0) MaxClockMhz = mw;
                 Mem m;
                 if (nvmlDeviceGetMemoryInfo(dev, out m) == 0) VramTotalMB = m.total / 1048576.0;
                 Ok = true;

@@ -826,6 +826,17 @@ namespace VRPerformanceLogger
                 "gpu: GPU overload: one frame took 459 ms on the GPU (usually 16 ms)");
             freeze("a game that starts is no freeze", Core.FreezeCause(1, 2, 5, 80, 0, 3, no, 0, 0, 300, 1, 400, 100, 10, 112, 0, false), "none");
             freeze("an encoder stall right after a GPU overload stays a GPU freeze", Core.FreezeCause(20, 72, 60, 60, 0, 3, no, 0, 0, 12, 12, 15, 40, 40, 80, 9, true), "gpu: After a GPU overload: ");
+            // GPU held back. Order: throttle reasons, clock, top clock; frame rate, headset rate. From a laptop in balanced, then in performance mode.
+            Check(o, "a GPU far below its speed for a power or heat limit is held back", Core.GpuHeld(4, 1908, 3105, 43, 90) && Core.GpuHeld(1056, 1980, 3105, 40, 90));
+            Check(o, "a GPU at its full power, idle, unknown or keeping up is not held back",
+                  !Core.GpuHeld(4, 2625, 3105, 43, 90) && !Core.GpuHeld(1, 600, 3105, 43, 90) && !Core.GpuHeld(1024, 1900, 3105, 43, 90)
+                  && !Core.GpuHeld(4, 1908, 3105, 90, 90) && !Core.GpuHeld(no, no, no, 43, 90) && !Core.GpuHeld(4, 1908, no, 43, 90) && !Core.GpuHeld(4, 1908, 3105, 43, no));
+            var secs = new Queue<bool>();
+            Check(o, "held back is told after 3 minutes, not before", Enumerable.Range(0, 179).All(i => !Core.HeldLong(secs, true)) && Core.HeldLong(secs, true));
+            secs.Clear();
+            Check(o, "a limit met half of the time is not told", Enumerable.Range(0, 600).All(i => !Core.HeldLong(secs, i % 2 == 0)));
+            Check(o, "the held back message names the limit", Core.GpuHeldMessage(4, 1908, 3105, 61.9) == "GPU held back for 3 minutes by its power limit: 1908 of 3105 MHz at 62 W. Check the PC's performance mode and its charger"
+                  && Core.GpuHeldMessage(36, 1980, 3105, no).Contains("temperature limit: 1980 of 3105 MHz. "), Core.GpuHeldMessage(4, 1908, 3105, 61.9));
             var t0 = new DateTime(2026, 12, 19, 3, 10, 36, DateTimeKind.Utc);
             Check(o, "freeze seconds within 5 s make one alert, a later one a new alert",
                   Core.SameFreeze(t0, t0.AddSeconds(1)) && Core.SameFreeze(t0, t0.AddSeconds(5.02)) && !Core.SameFreeze(t0, t0.AddSeconds(8))

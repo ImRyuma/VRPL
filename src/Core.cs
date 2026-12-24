@@ -78,6 +78,8 @@ namespace VRPerformanceLogger
         DateTime lastShownUtc = DateTime.MinValue, lastPingUtc = DateTime.MinValue;   // last picture shown by SteamVR, last ping answered
         /// <summary>States already alerted (GPU hot, RAM low, VRAM full), until they end.</summary>
         readonly HashSet<string> lasting = new HashSet<string>();
+        /// <summary>The last 3 minutes, one entry per streaming second: whether the GPU was held back (GpuHeld).</summary>
+        readonly Queue<bool> gpuHeld = new Queue<bool>();
         readonly object tickLock = new object();
 
         Session session;
@@ -99,6 +101,9 @@ namespace VRPerformanceLogger
         /// <summary>The last freeze alert of this run: when, and its message (cause first).</summary>
         public volatile string LastFreezeText;
         public DateTime LastFreezeLocal = DateTime.MinValue;
+        /// <summary>The last "GPU held back" alert of this run: when, and its message.</summary>
+        public volatile string GpuHeldText;
+        public DateTime GpuHeldLocal = DateTime.MinValue;
 
         public Core(Config cfg)
         {
@@ -514,6 +519,7 @@ namespace VRPerformanceLogger
                 net.Reset();
                 usual.Clear();
                 lasting.Clear();
+                gpuHeld.Clear();
                 encoderConfig = null;   // every session tells its encoder settings
                 pinger.Enabled = true;
                 if (adb != null) adb.Active = true;
@@ -830,12 +836,50 @@ namespace VRPerformanceLogger
             double t = Get(row, "gpu_temp");
             double hot = gpu != null && gpu.Main != null && !double.IsNaN(gpu.Main.TempWarnC) ? Math.Min(87, gpu.Main.TempWarnC) : 87;
             Lasting("gpu_hot", t >= hot, t < hot - 3, "GPU at " + Fmt.Num(t) + " C");
+            double clk = Get(row, "gpu_clk");
+            if (Get(row, "streaming") != 1) gpuHeld.Clear();
+            else if (HeldLong(gpuHeld, GpuHeld(Get(row, "throttle"), clk, nvml.MaxClockMhz, fps, Get(row, "vr_hz"))) && lasting.Add("gpu_held"))
+            {
+                // Once per session: a limit that comes and goes (temperature) would repeat the same advice.
+                string text = GpuHeldMessage(Get(row, "throttle"), clk, nvml.MaxClockMhz, Get(row, "gpu_w"));
+                Emit("detector", "gpu_held", "warning", text, null, 2, null, "gpu_clk", clk, "gpu_clk_max", nvml.MaxClockMhz, "gpu_w", Get(row, "gpu_w"), "throttle", Get(row, "throttle"));
+                GpuHeldLocal = DateTime.Now;
+                GpuHeldText = text;
+            }
             double ram = Get(row, "ram_free_mb");
             Lasting("ram_low", ram < 1500, ram > 2500, "free RAM " + Fmt.Num(ram) + " MB");
             double vram = Get(row, "vram_mb");
             double vramTotal = !double.IsNaN(nvml.VramTotalMB) ? nvml.VramTotalMB
                              : gpu != null && gpu.Main != null && !gpu.Main.Integrated && gpu.Main.DedicatedMB > 0 ? gpu.Main.DedicatedMB : double.NaN;
             Lasting("vram_full", vram > 0.95 * vramTotal, vram < 0.9 * vramTotal, "VRAM " + Fmt.Num(vram) + " of " + Fmt.Num(Math.Round(vramTotal)) + " MB");
+        }
+
+        // NVML throttle reasons: power limit (0x4), hardware slowdown (0x8, 0x40 heat, 0x80 power brake), temperature (0x20).
+        const long HeatReasons = 0x20 | 0x40, HeldReasons = HeatReasons | 0x4 | 0x8 | 0x80;
+
+        /// <summary>
+        /// One second where a limit keeps the GPU far below its speed while the game misses the headset's rate. A GPU at its
+        /// normal power limit ran at about 85 % of its top clock on the laptop this was measured on, 60 % in its balanced mode.
+        /// </summary>
+        internal static bool GpuHeld(double throttle, double clk, double clkMax, double fps, double hz)
+        {
+            return throttle > 0 && ((long)throttle & HeldReasons) != 0 && clk < 0.7 * clkMax && fps < 0.8 * hz;
+        }
+
+        /// <summary>Adds a second; true once 80 % of the last 3 minutes were held back.</summary>
+        internal static bool HeldLong(Queue<bool> seconds, bool held)
+        {
+            seconds.Enqueue(held);
+            while (seconds.Count > 180) seconds.Dequeue();
+            return seconds.Count == 180 && seconds.Count(x => x) >= 144;
+        }
+
+        internal static string GpuHeldMessage(double throttle, double clk, double clkMax, double watts)
+        {
+            bool heat = ((long)throttle & HeatReasons) != 0;
+            return "GPU held back for 3 minutes by its " + (heat ? "temperature" : "power") + " limit: " + Fmt.Num(clk) + " of " + Fmt.Num(clkMax) + " MHz"
+                 + (double.IsNaN(watts) ? "" : " at " + Fmt.Num(Math.Round(watts)) + " W")
+                 + (heat ? ". Check the PC's cooling and performance mode" : ". Check the PC's performance mode and its charger");
         }
 
         /// <summary>One event when a state begins, the next one only after it ended (metrics.csv has its values).</summary>
