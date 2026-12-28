@@ -66,7 +66,9 @@ namespace VRPerformanceLogger
             bool streaming = o.TryGetValue("streaming", out st) && st is bool && (bool)st;
             if (streaming)
             {
-                Put(r, "hmd_fps", Num(o, "fpsShown"));
+                // Sent without a value while no picture is shown: a picture that stands still, not an unknown rate.
+                double shown = Num(o, "fpsShown");
+                Put(r, "hmd_fps", double.IsNaN(shown) && o.ContainsKey("fpsShown") ? 0 : shown);
                 Put(r, "hmd_decode_ms", Num(o, "decodeMs"));
                 double mbps = Num(o, "networkMbps");
                 Put(r, "hmd_kbps", double.IsNaN(mbps) ? double.NaN : mbps * 1000);

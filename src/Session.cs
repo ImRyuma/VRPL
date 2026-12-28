@@ -186,6 +186,7 @@ namespace VRPerformanceLogger
                     if (row.TryGetValue(k, out v) && !double.IsNaN(v)) series[k].Add((float)v);
             foreach (string k in Columns.SummarySums)
             {
+                if (k == "ping_loss" && !streaming) continue;   // a headset that sleeps answers no ping
                 if (!row.TryGetValue(k, out v)) v = Columns.Counters.Contains(k) ? 0 : double.NaN;
                 if (double.IsNaN(v)) continue;
                 double o;

@@ -177,8 +177,8 @@ The other columns are the same for every streamer:
 
 | Columns | Meaning |
 |---|---|
-| `time`, `ms`, `span_s` | local time, Unix epoch in ms (middle of the row), seconds the row covers (`sample_sec`) |
-| `vr_fps`, `vr_app_fps` | frames SteamVR's compositor timed in the second, frames the VR application submitted |
+| `time`, `ms`, `span_s` | local time, Unix epoch in ms (middle of the row), seconds the row covers (`sample_sec`; more when a blocked PC held up the recording, with a `logger/late_tick` event naming the slowest step) |
+| `vr_fps`, `vr_app_fps` | frames SteamVR's compositor timed in the second, frames the VR application submitted (empty while SteamVR shows its own scene, without a game) |
 | `vr_dropped`, `vr_mispresent`, `vr_reproj`, `vr_motion` | frames the application missed, frames presented late, frames reprojected because the application was late (CPU or GPU), frames shown with motion smoothing |
 | `vr_app_gpu_ms`, `vr_app_gpu_ms_max` | application GPU time per frame, mean and slowest frame (up to 2.3.0 it also counted SteamVR's compositor) |
 | `vr_cmp_gpu_ms`, `vr_cmp_cpu_ms`, `vr_frame_ms`, `vr_hz` | compositor GPU and CPU time, application frame interval, display refresh rate |
@@ -247,7 +247,7 @@ abnormally, a suspected freeze, or a user mark. Once a session has 40 of them, f
 your marks does after 80.
 
 A freeze alert compares each second with the 10 seconds before and names the most likely cause first, then what
-followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `game`). It needs a picture that slows down (the
+followed from it (`cause` field: `gpu`, `encoder`, `headset`, `network`, `memory`, `game`). It needs a picture that slows down (the
 lower of the streamer's and SteamVR's frame rates, against its usual level) or a headset that stops answering pings it answered before; a game that
 starts, loads or closes is no freeze. One freeze makes one alert: freeze seconds up to 5 s apart belong to the same freeze.
 
@@ -262,7 +262,10 @@ starts, loads or closes is no freeze. One freeze makes one alert: freeze seconds
 - **Game or PC**: under 25 % of the usual pictures with none of the above (loading, processor, SteamVR). Told about 5 s
   later, once it is sure that the game did not just close.
 
-GPU temperature, memory and video memory alerts are given once, when the state begins.
+Two causes come before all of these: **Display driver failed** (its error is in Windows' event log within 20 s of the freeze)
+and **PC memory full** (programs reserved 95 % or more of the RAM and page file).
+
+GPU temperature, memory and video memory alerts are given when the state begins, at most once every 10 minutes.
 
 A **GPU held back** alert (`gpu_held`, NVIDIA with SteamVR only) comes once per session, when over the last 3 minutes the
 driver reported a limit for 80 % of the time and the GPU was too slow for the headset's rate for a quarter of it. The limits:

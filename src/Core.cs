@@ -78,6 +78,14 @@ namespace VRPerformanceLogger
         DateTime lastShownUtc = DateTime.MinValue, lastPingUtc = DateTime.MinValue;   // last picture shown by SteamVR, last ping answered
         /// <summary>States already alerted (GPU hot, RAM low, VRAM full), until they end.</summary>
         readonly HashSet<string> lasting = new HashSet<string>();
+        /// <summary>When each of them was told last in this session.</summary>
+        readonly Dictionary<string, DateTime> lastingTold = new Dictionary<string, DateTime>();
+        /// <summary>The last error of the display driver in Windows' event log.</summary>
+        DateTime driverFaultUtc = DateTime.MinValue;
+        /// <summary>The steps of a tick: the slowest one is named when the recording was held up (LateTick).</summary>
+        readonly Stopwatch stepWatch = new Stopwatch();
+        string slowStep = "";
+        double slowStepMs;
         /// <summary>The last 3 minutes, one entry per streaming second: 0 the GPU is free, 1 a limit holds it, 2 and it is too slow (HeldLong).</summary>
         readonly Queue<int> gpuHeld = new Queue<int>();
         readonly object tickLock = new object();
@@ -325,6 +333,11 @@ namespace VRPerformanceLogger
                 double dt = lastTickUtc == DateTime.MinValue ? 1.0 : (utc - lastTickUtc).TotalSeconds;
                 lastTickUtc = utc;
                 ticks++;
+                if (dt >= 3 && session != null)
+                    Emit("logger", "late_tick", "warning", "recording held up for " + Fmt.Num(Math.Round(dt, 1)) + " s; slowest step: " + slowStep + " (" + Fmt.Num(Math.Round(slowStepMs)) + " ms)",
+                         null, 60, null, "seconds", Math.Round(dt, 1), "step", slowStep, "step_ms", Math.Round(slowStepMs));
+                slowStep = ""; slowStepMs = 0;
+                stepWatch.Restart();
 
                 Action a;
                 while (inbox.TryDequeue(out a))
@@ -342,6 +355,7 @@ namespace VRPerformanceLogger
                     vr = snap.Any(p => string.Equals(p.Name, "vrserver.exe", StringComparison.OrdinalIgnoreCase));
                     lastSnap = snap;
                 }
+                Step("processes");
 
                 // SteamVR's frame timing: connect once SteamVR has had a few seconds to start (never starts it).
                 if (vr)
@@ -362,6 +376,7 @@ namespace VRPerformanceLogger
                     openvr.Disconnect();
                 }
                 ChooseStreamer(snap, utc, vr);
+                Step("SteamVR connection");
 
                 // VR without SteamVR: a game on the streamer's own OpenXR runtime (NewLink's Library) is recorded too.
                 bool xr = false;
@@ -380,6 +395,7 @@ namespace VRPerformanceLogger
                         EndSession(now, sessionByRuntime ? "OpenXR game closed" : "SteamVR closed", false);
                 }
                 firstTick = false;
+                Step("session start or end");
 
                 try { streamer.Tick(utc); } catch (Exception ex) { Log.ErrorOnce("streamer.tick", "streamer tick failed", ex); }
                 if ((utc - lastHeadsetUtc).TotalSeconds >= 10) { lastHeadsetUtc = utc; UpdateHeadset(); }
@@ -391,6 +407,7 @@ namespace VRPerformanceLogger
                 string hl;
                 try { while (hmdRaw.TryDequeue(out hl)) if (session != null) session.RawWriter("hmd").WriteLine(hl); }
                 catch (Exception ex) { Log.ErrorOnce("hmdraw", "headset log write failed", ex); while (hmdRaw.TryDequeue(out hl)) { } }
+                Step("logs");
 
                 if (ticks % 2 == 0) settings.Check();
 
@@ -410,6 +427,7 @@ namespace VRPerformanceLogger
                 FlushEvents();
                 RunPending(utc);
                 if (session != null && ticks % 5 == 0) session.Flush();
+                Step("incidents and files");
                 // Not while recording: it reads every session's folder, seconds during which nothing would be recorded.
                 if (session == null && (utc - lastRetentionUtc).TotalHours >= 1)
                 {
@@ -420,27 +438,45 @@ namespace VRPerformanceLogger
             }
         }
 
+        /// <summary>Ends a step of the tick: the longest one is kept for LateTick's event.</summary>
+        void Step(string name)
+        {
+            double ms = stepWatch.Elapsed.TotalMilliseconds;
+            stepWatch.Restart();
+            if (ms > slowStepMs) { slowStepMs = ms; slowStep = name; }
+        }
+
+        /// <summary>The whole seconds that a sample covers: more than one after a late tick, but not a PC that slept.</summary>
+        internal static int Span(double dt) { return dt >= 1.5 && dt < 60 ? (int)Math.Round(dt) : 1; }
+
         /// <summary>One second of a session: every sampler into the row, then metrics.csv, the statistics and the detectors.</summary>
         void Record(Dictionary<string, double> row, List<ProcInfo> snap, DateTime now, DateTime utc, double dt)
         {
+            Step("settings");
             var gpuByPid = nvml.ProcessUtil();
+            Step("NVML processes");
             if (gpu != null) gpu.Sample(row, gpuByPid, nvml.NoLoad);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
+            Step("Windows GPU data");
             if (cpuClock != null) cpuClock.Sample(row);
             sys.Sample(snap, dt, row, gpuByPid);
             if (sys.OtherEncoders.Length > 0)
                 Emit("detector", "encoder_shared", "warning", "other programs use the GPU video encoder: " + string.Join(", ", sys.OtherEncoders),
                      null, 1, null, "processes", sys.OtherEncoders);
+            Step("CPU and memory");
             nvml.Sample(row);
+            Step("NVML");
             net.Sample(row, dt);
             pinger.Drain(row);
             lock (state) foreach (var kv in state) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
             lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 12 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
             try { streamer.Fill(row, utc); } catch (Exception ex) { Log.ErrorOnce("streamer.fill", "streamer values failed", ex); }
+            Step("network and streamer");
             if (!openvr.Fill(row))
             {
                 Emit("openvr", "quit", "info", "SteamVR asked its applications to quit: frame timing closed", null, 10, null);
                 vrSinceUtc = utc.AddSeconds(60);   // no reconnecting to a SteamVR that is shutting down (reset once vrserver is gone)
             }
+            Step("SteamVR frame timing");
             EncoderConfigEvent(row);
             // The streamer tells whether pictures go to the headset; without that, frames SteamVR's compositor shows.
             bool? said = null;
@@ -450,7 +486,7 @@ namespace VRPerformanceLogger
             bool timed = row.TryGetValue("vr_fps", out shownByCompositor);
             if (shownByCompositor > 0) lastShownUtc = utc;
             row["streaming"] = (said ?? (timed && !openvr.Standby && (utc - lastShownUtc).TotalSeconds <= 10)) ? 1 : 0;
-            row["span_s"] = 1;
+            row["span_s"] = Span(dt);
             string line = Columns.Line(now, row);
             session.Observe(row);
             Ring(metricRing, line, 180);   // incidents keep the 1 s detail whatever sample_sec is
@@ -519,6 +555,7 @@ namespace VRPerformanceLogger
                 net.Reset();
                 usual.Clear();
                 lasting.Clear();
+                lastingTold.Clear();
                 gpuHeld.Clear();
                 encoderConfig = null;   // every session tells its encoder settings
                 pinger.Enabled = true;
@@ -716,7 +753,11 @@ namespace VRPerformanceLogger
                 foreach (string n in KeyExeNames.Concat(st != null ? st.KeyProcesses.Select(x => x + ".exe") : new string[0]))
                     if (lower.Contains(n)) { kind = (id == 1002 ? "hang_" : "app_error_") + Fmt.SafeName(n.Replace(".exe", "")); break; }
             }
-            else if (GpuDriverProviders.Contains(provider) || (provider == "Display" && id == 4101)) kind = "gpu_driver_reset";
+            else if (GpuDriverProviders.Contains(provider) || (provider == "Display" && id == 4101))
+            {
+                kind = "gpu_driver_reset";
+                if (lvl == "error" || lvl == "critical" || id == 4101) Post(() => driverFaultUtc = DateTime.UtcNow);
+            }
             else if (provider.IndexOf("WHEA", StringComparison.OrdinalIgnoreCase) >= 0) kind = "hardware_error";
             else if (provider == "Microsoft-Windows-Kernel-Power" && id == 41) kind = "unexpected_reboot";
             if (kind == null) return;
@@ -761,6 +802,7 @@ namespace VRPerformanceLogger
             string cfg = w + "/" + fps + "/" + codec;
             if (cfg == encoderConfig) return;
             encoderConfig = cfg;
+            usual.Clear();   // another rate on purpose (90 to 45 with space warp) is no freeze
             row.TryGetValue("enc_cfg_kbps", out kbps);
             Emit(streamer != null ? streamer.Id : "streamer", "encoder_config", "info", "eye stream encoder: " + (codec == 2 ? "HEVC" : codec == 1 ? "H.264" : codec == 3 ? "AV1" : "codec " + codec)
                  + " " + w + "x" + w + ", " + fps + " fps, " + Fmt.Num(kbps) + " kb/s per eye", null, 30, null,
@@ -810,20 +852,24 @@ namespace VRPerformanceLogger
                     if (!sameFreeze)
                     {
                         DateTime at = DateTime.Now;
-                        object[] why = { "cause", f.Key, "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss, "ping_max", pmax,
+                        double commit = Get(row, "commit_pct");
+                        object[] why = { "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss, "ping_max", pmax,
                                                  "pose_gap_ms", gap, "drv_fps", fps, "fps_usual", fpsUsual, "app_gpu_ms", appGpu, "app_gpu_ms_usual", appGpuUsual,
-                                                 "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual };
+                                                 "gpu_util", gpuUtil, "enc_ms", enc, "enc_ms_usual", encUsual, "commit_pct", commit };
                         // Told one tick later: a game or SteamVR that closes also stops sending pictures. NewLink's live file only
                         // goes stale after 4 s, so without another sign than the pictures, wait until it would have.
                         After(f.Key == "game" ? 4.5 : 0.5, () =>
                         {
                             var last = LastRow;
                             if (session == null || vrGoneSinceUtc != DateTime.MinValue || vrSinceUtc > DateTime.UtcNow || last == null || Get(last, "streaming") != 1) return;
-                            Emit("detector", "freeze_suspect", "warning", f.Value, null, 12, Fmt.Ts(at), why);
+                            // Told now: Windows may log the driver's error a little after the freeze.
+                            var told = PcCause(f, (DateTime.UtcNow - driverFaultUtc).TotalSeconds < 20, commit);
+                            why = new object[] { "cause", told.Key }.Concat(why).ToArray();
+                            Emit("detector", "freeze_suspect", "warning", told.Value, null, 12, Fmt.Ts(at), why);
                             session.FreezeSuspects++;
                             LastFreezeLocal = at;
-                            LastFreezeText = f.Value;
-                            QueueIncident("freeze_suspect", Json.Obj(new object[] { "why", f.Value }.Concat(why).ToArray()), 4);
+                            LastFreezeText = told.Value;
+                            QueueIncident("freeze_suspect", Json.Obj(new object[] { "why", told.Value }.Concat(why).ToArray()), 4);
                         });
                     }
                 }
@@ -852,6 +898,8 @@ namespace VRPerformanceLogger
                 }
             }
             double ram = Get(row, "ram_free_mb");
+            double reserved = Get(row, "commit_pct");
+            Lasting("memory_full", reserved >= FullCommitPct, reserved < FullCommitPct - 5, "PC memory full: programs reserved " + Fmt.Num(Math.Round(reserved)) + " % of the RAM and page file");
             Lasting("ram_low", ram < 1500, ram > 2500, "free RAM " + Fmt.Num(ram) + " MB");
             double vram = Get(row, "vram_mb");
             double vramTotal = !double.IsNaN(nvml.VramTotalMB) ? nvml.VramTotalMB
@@ -889,10 +937,29 @@ namespace VRPerformanceLogger
                  : "GPU limited to " + Fmt.Num(Math.Round(limitW)) + " W of the " + Fmt.Num(Math.Round(maxW)) + " W it accepts. Check the PC's performance mode and its charger";
         }
 
-        /// <summary>One event when a state begins, the next one only after it ended (metrics.csv has its values).</summary>
+        const double FullCommitPct = 95;
+
+        /// <summary>A freeze whose cause lies under what the detector saw: the display driver failed, or Windows has no memory left.</summary>
+        internal static KeyValuePair<string, string> PcCause(KeyValuePair<string, string> freeze, bool driverFault, double commitPct)
+        {
+            if (!driverFault && !(commitPct >= FullCommitPct)) return freeze;
+            string seen = freeze.Value.Substring(freeze.Value.IndexOf(": ") + 2).Replace(NoSign, "");
+            return driverFault ? new KeyValuePair<string, string>("gpu", "Display driver failed. Then: " + seen)
+                               : new KeyValuePair<string, string>("memory", "PC memory full (" + Fmt.Num(Math.Round(commitPct)) + " % reserved). Then: " + seen);
+        }
+
+        const string NoSign = ", with no sign of a GPU, encoder or network problem";
+
+        /// <summary>One event when a state begins, the next one only after it ended, and 10 minutes later at the earliest: a temperature swings.</summary>
         void Lasting(string kind, bool on, bool ended, string msg)
         {
-            if (on) { if (lasting.Add(kind)) Emit("detector", kind, "warning", msg, null, 2, null); }
+            DateTime told;
+            if (on)
+            {
+                if (!lasting.Add(kind) || (lastingTold.TryGetValue(kind, out told) && (DateTime.UtcNow - told).TotalMinutes < 10)) return;
+                lastingTold[kind] = DateTime.UtcNow;
+                Emit("detector", kind, "warning", msg, null, 2, null);
+            }
             else if (ended) lasting.Remove(kind);
         }
 
@@ -938,7 +1005,7 @@ namespace VRPerformanceLogger
             else if (slow && encWhy != null) { cause = "encoder"; first = "Encoder stall: " + encWhy; }
             else if (headsetWhy != null) { cause = "headset"; first = "Wi-Fi or headset: " + headsetWhy; }
             else if (slow && netWhy != null && txWhy != null) { cause = "network"; first = "Network: " + netWhy; }
-            else if (left < 0.25) { cause = "game"; first = "Game or PC: " + fpsWhy + ", with no sign of a GPU, encoder or network problem"; fpsWhy = null; }
+            else if (left < 0.25) { cause = "game"; first = "Game or PC: " + fpsWhy + NoSign; fpsWhy = null; }
             else return null;
             // The encoder and the stream take a few seconds to recover from a GPU overload: still the same freeze.
             if (gpuRecent && cause != "gpu" && cause != "headset") { cause = "gpu"; first = "After a GPU overload: " + (fpsWhy ?? first.Substring(first.IndexOf(": ") + 2)); fpsWhy = null; }

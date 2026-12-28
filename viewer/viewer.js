@@ -58,7 +58,8 @@
   let sessions = [], session = null;
   let times = [], cols = {}, header = [], events = [];
   // Longest time one metrics row covers: 1 s by default, up to 30 s when the logger combines seconds (sample_sec).
-  let rowStep = 1000;
+  let rowStep = 1000;          // the usual span of a row: one held up by a blocked PC covers more
+  let spans = {};
   let tzShift = 0;              // the recording PC's time zone minus this browser's, in ms: the page shows the recording's own time
   let metricsOffset = 0, eventsOffset = 0, liveTimer = null;
   let selected = store.get("series", DEFAULT_SELECTION).filter((k) => SERIES.some((s) => s.key === k));
@@ -103,7 +104,8 @@
       const tms = Number(cells[msCol]);
       if (!Number.isFinite(tms)) continue;
       if (!times.length) tzShift = Math.round((parseLocalTime(cells[0]) - tms) / 900000) * 900000 || 0;
-      if (spanCol > 0 && Number(cells[spanCol]) * 1000 > rowStep) rowStep = Number(cells[spanCol]) * 1000;
+      const span = spanCol > 0 && Number(cells[spanCol]);
+      if (span > 0) { spans[span] = (spans[span] || 0) + 1; if (spans[span] >= (spans[rowStep / 1000] || 0)) rowStep = span * 1000; }
       times.push(tms);
       for (let c = 0; c < header.length; c++) {
         if (c === 0) continue;
@@ -130,7 +132,7 @@
     const gen = ++loadGen;   // a pull still running for the session shown before must not write into this one
     clearInterval(liveTimer);
     session = sessions.find((s) => s.id === id);
-    times = []; cols = {}; header = []; events = []; rowStep = 1000; tzShift = 0; metricsOffset = 0; eventsOffset = 0;
+    times = []; cols = {}; header = []; events = []; rowStep = 1000; spans = {}; tzShift = 0; metricsOffset = 0; eventsOffset = 0;
     cursorT = null; pinned = false; view = null;
     setStatus(t("viewer.loading"));
     try { await pull(gen); } catch (e) { if (gen === loadGen) loadFailed(e); return; }
@@ -434,6 +436,7 @@
       const s = SERIES.find((x) => x.key === key);
       const v = cols[key];
       if (!s || !v) continue;
+      const worst = key === "drv_fps" ? cols.drv_fps_min : null;   // a one-second stall inside a row of several seconds
       const [lo, hi] = scaleFor(s);
       const yOf = (val) => M.t + plotH() - (Math.min(Math.max(val, lo), hi) - lo) / (hi - lo) * plotH();
       const color = colorOf(key);
@@ -444,9 +447,10 @@
         const b = Math.min(cols_ + 1, Math.max(0, Math.floor(xOf(times[i]) - M.l) + 1));
         const bin = bins[b] || (bins[b] = { min: val, max: val, sum: 0, n: 0, t: times[i] });
         bin.min = Math.min(bin.min, val); bin.max = Math.max(bin.max, val); bin.sum += val; bin.n++;
+        if (worst && worst[i] < bin.min) bin.min = worst[i];
       }
       ctx.globalAlpha = 0.22; ctx.fillStyle = color;
-      for (let b = 1; b <= cols_; b++) { const bin = bins[b]; if (bin && bin.n > 1) { const y1 = yOf(bin.max), y2 = yOf(bin.min); ctx.fillRect(M.l + b - 1, y1, 1, Math.max(1, y2 - y1)); } }
+      for (let b = 1; b <= cols_; b++) { const bin = bins[b]; if (bin && bin.max > bin.min) { const y1 = yOf(bin.max), y2 = yOf(bin.min); ctx.fillRect(M.l + b - 1, y1, 1, Math.max(1, y2 - y1)); } }
       ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = key === focusKey ? 2 : 1.4;
       ctx.beginPath();
       let open = false, lastT = null;

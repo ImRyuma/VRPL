@@ -896,6 +896,18 @@ namespace VRPerformanceLogger
                                                                               { "vr_reproj", 2 }, { "vr_app_gpu_ms_max", i } });
             Expect(o, "3 s metrics row", agRow ?? new Dictionary<string, double>(), "drv_fps", 79.667, "drv_fps_min", 60, "ping_max", 30, "pose_rec", 3, "span_s", 3, "throttle", 7,
                    "vr_reproj", 6, "vr_app_gpu_ms_max", 2);
+            ag.Add(DateTime.Now, new Dictionary<string, double> { { "span_s", 1 } });
+            agRow = ag.Add(new DateTime(2026, 12, 25, 1, 58, 5), new Dictionary<string, double> { { "span_s", 8 } });
+            Check(o, "a row held up by a blocked PC covers its real time", agRow != null && agRow["span_s"] == 9 && Core.Span(8.2) == 8 && Core.Span(1.02) == 1 && Core.Span(30000) == 1);
+            ag.Add(new DateTime(2026, 12, 25, 1, 58, 5), new Dictionary<string, double> { { "span_s", 8 } });
+            Check(o, "and starts when the block began", ag.LastStart == new DateTime(2026, 12, 25, 1, 57, 58), Fmt.Ts(ag.LastStart));
+            var still = nl.Live.Parse("{\"streaming\":true,\"fpsShown\":null}", out model);
+            Check(o, "a headset that shows no picture reads 0 fps", still["hmd_fps"] == 0 && !nl.Live.Parse("{\"streaming\":true}", out model).ContainsKey("hmd_fps")
+                  && !nl.Live.Parse("{\"streaming\":false,\"fpsShown\":null}", out model).ContainsKey("hmd_fps"));
+            var stall = new KeyValuePair<string, string>("game", "Game or PC: frame rate fell from 90 to 9, with no sign of a GPU, encoder or network problem");
+            Check(o, "a driver fault or a full memory is told before what followed", Core.PcCause(stall, true, 99).Value == "Display driver failed. Then: frame rate fell from 90 to 9"
+                  && Core.PcCause(stall, false, 98.4).Key == "memory" && Core.PcCause(stall, false, 98.4).Value == "PC memory full (98 % reserved). Then: frame rate fell from 90 to 9"
+                  && Core.PcCause(stall, false, 90).Key == "game" && Core.PcCause(stall, false, no).Key == "game");
             Check(o, "exit code 0xC0000409 is a crash", ExitCodes.IsCrash(0xC0000409));
 
             // A session cut by a crash: closed once, with a sessions.csv row from its files

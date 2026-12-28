@@ -203,7 +203,7 @@ namespace VRPerformanceLogger
                 uint n = getFrameTimings(frames, MaxFrames);
                 // The compositor restarted (its frame numbers start again): read from here on, as on the first read.
                 if (n > 0 && lastFrameIndex != 0 && (uint)Marshal.ReadInt32(frames + (int)(n - 1) * FrameTimingSize, 4) < lastFrameIndex) lastFrameIndex = 0;
-                int count = 0, dropped = 0, mis = 0, reproj = 0, motion = 0, appFrames = 0;
+                int count = 0, dropped = 0, mis = 0, reproj = 0, motion = 0, appFrames = 0, ownFrames = 0;
                 double appGpu = 0, appGpuMax = double.NaN, cmpGpu = 0, cmpCpu = 0, interval = 0, firstAt = 0, lastAt = 0;
                 uint newest = lastFrameIndex;
                 for (int i = 0; i < n; i++)
@@ -213,7 +213,6 @@ namespace VRPerformanceLogger
                     if (lastFrameIndex != 0 && index <= lastFrameIndex) continue;
                     if (index > newest) newest = index;
                     if (lastFrameIndex == 0) continue;   // first read: only remember where we are
-                    Standby = false;
                     lastAt = BitConverter.Int64BitsToDouble(Marshal.ReadInt64(f, 24));
                     if (count++ == 0) firstAt = lastAt;
                     int presents = Marshal.ReadInt32(f, 8);
@@ -224,7 +223,8 @@ namespace VRPerformanceLogger
                     if ((flags & 0x08) != 0) motion++;    // ReprojectionMotion
                     cmpGpu += Single(f, 44);
                     cmpCpu += Single(f, 48);
-                    if (presents == 1)                    // first time this application frame is shown
+                    if (presents == 1 && Single(f, 56) <= 0) ownFrames++;   // SteamVR's own scene, no game: 0 ms would look like a perfect game
+                    else if (presents == 1)               // first time this application frame is shown
                     {
                         appFrames++;
                         double g = Single(f, 32) + Single(f, 36);   // before and after its submit; offset 40 also counts the compositor
@@ -253,7 +253,7 @@ namespace VRPerformanceLogger
                 }
                 getCumulativeStats(cumulative, CumulativeSize);
                 uint pid = (uint)Marshal.ReadInt32(cumulative, 0), submits = (uint)Marshal.ReadInt32(cumulative, 60);
-                if (pid != 0 && pid == lastPid && submits >= lastSubmits) row["vr_app_fps"] = Math.Round((submits - lastSubmits) / sec);
+                if (pid != 0 && pid == lastPid && submits >= lastSubmits && (appFrames > 0 || ownFrames == 0)) row["vr_app_fps"] = Math.Round((submits - lastSubmits) / sec);
                 lastPid = pid;
                 lastSubmits = submits;
                 if (++fills % 10 == 0)   // the streamer may change the refresh rate during a session

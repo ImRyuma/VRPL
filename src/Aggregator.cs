@@ -7,7 +7,7 @@ namespace VRPerformanceLogger
     /// Turns the 1 Hz samples into metrics.csv rows of sample_sec seconds (1 to 30). Detection, incidents and the
     /// session statistics keep using every second; only the rows written to disk are combined: averages, except
     /// counters (summed), peaks (max), floors (min), settings and states (last value) and bit masks (OR).
-    /// "span_s" says how many seconds a row covers, "drv_fps_min" keeps the worst second's frame rate.
+    /// "span_s" says how many seconds a row covers (more when a sampler was blocked), "drv_fps_min" keeps the worst second's frame rate.
     /// </summary>
     internal sealed class MetricsAggregator
     {
@@ -30,11 +30,13 @@ namespace VRPerformanceLogger
         /// <summary>Adds one second; returns the finished row when the window is full (its start in LastStart), else null.</summary>
         public Dictionary<string, double> Add(DateTime now, Dictionary<string, double> row)
         {
-            if (seconds == 0) first = now;
+            double covered;
+            int span = row.TryGetValue("span_s", out covered) && covered > 1 ? (int)covered : 1;
+            if (seconds == 0) first = now.AddSeconds(1 - span);
             double fps;
             if (row.TryGetValue("drv_fps", out fps)) Fold("drv_fps_min", fps);
             foreach (var kv in row) Fold(kv.Key, kv.Value);
-            seconds++;
+            seconds += span;
             return seconds >= sampleSec ? Flush() : null;
         }
 
