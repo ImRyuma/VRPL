@@ -181,7 +181,7 @@ The other columns are the same for every streamer:
 | `vr_fps`, `vr_app_fps` | frames SteamVR's compositor timed in the second, frames the VR application submitted (empty while SteamVR shows its own scene, without a game) |
 | `vr_dropped`, `vr_mispresent`, `vr_reproj`, `vr_motion` | frames the application missed, frames presented late, frames reprojected because the application was late (CPU or GPU), frames shown with motion smoothing |
 | `vr_app_gpu_ms`, `vr_app_gpu_ms_max` | application GPU time per frame, mean and slowest frame (up to 2.3.0 it also counted SteamVR's compositor) |
-| `vr_cmp_gpu_ms`, `vr_cmp_cpu_ms`, `vr_frame_ms`, `vr_hz` | compositor GPU and CPU time, application frame interval, display refresh rate |
+| `vr_cmp_gpu_ms`, `vr_cmp_cpu_ms`, `vr_frame_ms`, `vr_hz` | compositor GPU and CPU time, application frame interval, display refresh rate; `vr_frame_ms_max` is the longest frame of the game |
 | `hmd_temp_c`, `hmd_load`, `hmd_app_fps`, `hmd_stale`, `hmd_tear`, `hmd_cpu_lvl`, `hmd_gpu_lvl`, `hmd_cpu_pct`, `hmd_gpu_pct`, `hmd_ctl_left`, `hmd_ctl_right` | over adb only: Android thermal zones and load; Meta's `VrApi` line (Quest) and VIVE's `VRMetric` frame rate; controller batteries |
 | `ping_avg`, `ping_max`, `ping_loss` | ping to the headset, 4 per second |
 | `net_tx_mbps`, `net_rx_mbps`, `net_err`, `tcp_retrans`, `udp_tx_pps`, `udp_rx_err` | network adapter that reaches the headset, machine-wide TCP and UDP counters |
@@ -189,6 +189,7 @@ The other columns are the same for every streamer:
 | `cpu`, `cpu_mhz`, `ram_free_mb`, `commit_pct`, `ac_power` | CPU %, actual CPU clock, free RAM, commit charge, mains power |
 | `vrchat_*`, `vrserver_*`, `vrcomp_*`, `other_enc` | per process CPU %, private MB, GPU %, encoder %; encoder use of programs other than the streamer's encoder |
 | `vrc_players`, `vrc_err`, `vrs_spam` | players in the VRChat instance, VRChat errors, "update pose without activate" spam in `vrserver.txt` |
+| `other_cpu`, `game_thread` | processor time of every program but VRChat, SteamVR and the streamer (% of the PC); busiest thread of the game (% of one processor) |
 | `vrc_avatar_loads`, `vrc_avatar_dl_mb` | avatars VRChat loaded (each can make a frame hitch) and avatar MB it downloaded |
 
 With `sample_sec` above 1, a row combines its seconds: counters are summed, peaks keep the highest value, free memory
@@ -266,6 +267,13 @@ Two causes come before all of these: **Display driver failed** (its error is in 
 and **PC memory full** (programs reserved 95 % or more of the RAM and page file).
 
 GPU temperature, memory and video memory alerts are given when the state begins, at most once every 10 minutes.
+
+A **Limited by the processor** alert (`cpu_limited`, with SteamVR) comes once per session, when for 80 % of the last 3 minutes
+pictures were lost and the game's busiest thread needed more time per picture than the GPU, and over 80 % of what the headset's
+rate leaves. It names the programs that share the processor when they matter. **Processor held back** (`cpu_held`)
+comes when it runs 20 % or more under the best speed this PC had in VR (`usual_cpu_mhz` in `state.ini`) for as long, with
+pictures lost for a quarter of it. A `cpu_shared` event
+names the other programs when they use 30 % or more of the processor.
 
 A **GPU held back** alert (`gpu_held`, NVIDIA with SteamVR only) comes once per session, when over the last 3 minutes the
 driver reported a limit for 80 % of the time and the GPU was too slow for the headset's rate for a quarter of it. The limits:

@@ -111,6 +111,7 @@ namespace VRPerformanceLogger
         public long PrivateBytes;
         public int Handles;
         public int Threads;
+        public Dictionary<int, long> ThreadCpu;   // thread id -> user + kernel time, for the watched process only
     }
 
     /// <summary>
@@ -122,6 +123,8 @@ namespace VRPerformanceLogger
         static IntPtr buf = IntPtr.Zero;
         static int bufSize;
         static readonly object Lock = new object();
+        /// <summary>The process whose threads are read too (the game), 0 = none.</summary>
+        public static volatile int WatchPid;
 
         public static List<ProcInfo> Take()
         {
@@ -168,6 +171,16 @@ namespace VRPerformanceLogger
                 pi.PrivateBytes = Marshal.ReadInt64(p, 200);
                 if (namePtr != IntPtr.Zero && nameBytes > 0) pi.Name = Marshal.PtrToStringUni(namePtr, nameBytes / 2);
                 else pi.Name = pi.Pid == 0 ? "Idle" : "System";
+                if (pi.Pid != 0 && pi.Pid == WatchPid)
+                {
+                    // SYSTEM_THREAD_INFORMATION entries follow the process: 80 bytes each, kernel and user time first, thread id at 48.
+                    pi.ThreadCpu = new Dictionary<int, long>(pi.Threads);
+                    for (int i = 0; i < pi.Threads; i++)
+                    {
+                        int at = 256 + i * 80;
+                        pi.ThreadCpu[(int)Marshal.ReadInt64(p, at + 48)] = Marshal.ReadInt64(p, at) + Marshal.ReadInt64(p, at + 8);
+                    }
+                }
                 list.Add(pi);
                 if (next == 0) break;
                 offset += next;

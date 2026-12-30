@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
@@ -29,6 +30,12 @@ namespace VRPerformanceLogger
         bool haveCpu;
         readonly Dictionary<long, long> lastCpu = new Dictionary<long, long>(); // (pid, create) key -> cpu time
         readonly int ncpu = Environment.ProcessorCount;
+
+        /// <summary>The game (ProcessSnapshot.WatchPid) and its threads' processor time at the last sample.</summary>
+        Dictionary<int, long> lastThreads;
+        int lastThreadsPid;
+        /// <summary>The other programs that took the most processor time in the last second, e.g. "opera.exe 12 %, obs64.exe 5 %".</summary>
+        public string TopOthers = "";
 
         static long Key(ProcInfo p) { return ((long)p.Pid << 40) ^ p.CreateTime; }
 
@@ -67,16 +74,24 @@ namespace VRPerformanceLogger
             var memBy = new Dictionary<string, double>();
             var gpuBy = new Dictionary<string, double>();
             var encBy = new Dictionary<string, double>();
+            var others = new Dictionary<string, double>();
+            bool warm = lastCpu.Count > 0;
             foreach (var p in snap)
             {
+                if (p.Pid == 0) continue;   // the idle time
                 string group = StreamerExe != null && string.Equals(p.Name, StreamerExe, StringComparison.OrdinalIgnoreCase) ? "streamer" : GroupOf(p.Name);
-                if (group == null) continue;   // only the few watched programs are followed
                 long k = Key(p);
                 seen.Add(k);
                 long prev;
                 bool had = lastCpu.TryGetValue(k, out prev);
                 lastCpu[k] = p.CpuTime;
                 double cpu = had && dtSec > 0 ? 100.0 * (p.CpuTime - prev) / (dtSec * 1e7 * ncpu) : double.NaN;
+                if (p.ThreadCpu != null) row["game_thread"] = BusiestThread(p, dtSec);
+                if (group == null)
+                {
+                    if (!double.IsNaN(cpu)) Accum(others, p.Name, cpu);
+                    continue;
+                }
                 Accum(cpuBy, group, cpu);
                 Accum(memBy, group, p.PrivateBytes / 1048576.0);
                 double[] g;
@@ -91,6 +106,8 @@ namespace VRPerformanceLogger
             foreach (long k in lastCpu.Keys) if (!seen.Contains(k)) dead.Add(k);
             foreach (long k in dead) lastCpu.Remove(k);
 
+            if (warm) row["other_cpu"] = others.Values.Sum();
+            TopOthers = string.Join(", ", others.Where(kv => kv.Value >= 1).OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key + " " + Fmt.Num(Math.Round(kv.Value)) + " %"));
             foreach (var kv in cpuBy) row[kv.Key + "_cpu"] = kv.Value;
             foreach (var kv in memBy) row[kv.Key + "_mb"] = kv.Value;
             double v;
@@ -123,6 +140,23 @@ namespace VRPerformanceLogger
         }
 
         public string[] OtherEncoders = new string[0];
+
+        /// <summary>The processor time of the game's busiest thread, in % of one processor (NaN the first time).</summary>
+        double BusiestThread(ProcInfo p, double dtSec)
+        {
+            double max = double.NaN;
+            if (lastThreads != null && lastThreadsPid == p.Pid && dtSec > 0)
+                foreach (var kv in p.ThreadCpu)
+                {
+                    long prev;
+                    if (!lastThreads.TryGetValue(kv.Key, out prev)) continue;
+                    double v = (kv.Value - prev) / (dtSec * 1e5);
+                    if (!(v <= max)) max = v;
+                }
+            lastThreads = p.ThreadCpu;
+            lastThreadsPid = p.Pid;
+            return max;
+        }
 
         static void Accum(Dictionary<string, double> d, string k, double v)
         {

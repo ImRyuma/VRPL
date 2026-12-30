@@ -57,6 +57,8 @@ namespace VRPerformanceLogger
         readonly IntPtr ev = Marshal.AllocHGlobal(EventSize);
         uint lastFrameIndex;
         uint lastPid, lastSubmits;
+        /// <summary>The process that draws the VR scene, 0 = unknown.</summary>
+        public int ScenePid { get { return (int)lastPid; } }
         readonly Stopwatch sinceRead = new Stopwatch();
         DateTime lastAttemptUtc = DateTime.MinValue;
         public string Status = "not connected";
@@ -204,7 +206,7 @@ namespace VRPerformanceLogger
                 // The compositor restarted (its frame numbers start again): read from here on, as on the first read.
                 if (n > 0 && lastFrameIndex != 0 && (uint)Marshal.ReadInt32(frames + (int)(n - 1) * FrameTimingSize, 4) < lastFrameIndex) lastFrameIndex = 0;
                 int count = 0, dropped = 0, mis = 0, reproj = 0, motion = 0, appFrames = 0, ownFrames = 0;
-                double appGpu = 0, appGpuMax = double.NaN, cmpGpu = 0, cmpCpu = 0, interval = 0, firstAt = 0, lastAt = 0;
+                double appGpu = 0, appGpuMax = double.NaN, intervalMax = 0, cmpGpu = 0, cmpCpu = 0, interval = 0, firstAt = 0, lastAt = 0;
                 uint newest = lastFrameIndex;
                 for (int i = 0; i < n; i++)
                 {
@@ -231,6 +233,7 @@ namespace VRPerformanceLogger
                         appGpu += g;
                         if (double.IsNaN(appGpuMax) || g > appGpuMax) appGpuMax = g;
                         interval += Single(f, 56);
+                        intervalMax = Math.Max(intervalMax, Single(f, 56));
                     }
                 }
                 // No new frame since the last read is a picture that stands still, not an unknown value.
@@ -249,6 +252,7 @@ namespace VRPerformanceLogger
                         row["vr_app_gpu_ms"] = appGpu / appFrames;
                         row["vr_app_gpu_ms_max"] = appGpuMax;
                         row["vr_frame_ms"] = interval / appFrames;
+                        row["vr_frame_ms_max"] = intervalMax;
                     }
                 }
                 getCumulativeStats(cumulative, CumulativeSize);

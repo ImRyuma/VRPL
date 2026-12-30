@@ -25,8 +25,8 @@
     ["network", "frame_kb", "KB", null], ["network", "hmd_rssi", "dBm", [-90, -20]],
     ["network", "pose_gap_ms", "ms", null],
     ["gpu", "gpu_util", "%", [0, 100]], ["gpu", "enc_util", "%", [0, 100]], ["gpu", "gpu_temp", "°C", [30, 100]],
-    ["gpu", "gpu_w", "W", null], ["gpu", "gpu_clk", "MHz", null], ["gpu", "vram_mb", "MB", null], ["gpu", "gpu_fan_rpm", "rpm", null],
-    ["system", "cpu", "%", [0, 100]], ["system", "cpu_mhz", "MHz", null], ["system", "ram_free_mb", "MB", null], ["system", "commit_pct", "%", [0, 100]],
+    ["gpu", "gpu_w", "W", null], ["gpu", "gpu_clk", "MHz", null], ["gpu", "vram_mb", "MB", null], ["gpu", "gpu_shared_mb", "MB", null], ["gpu", "gpu_fan_rpm", "rpm", null],
+    ["system", "cpu", "%", [0, 100]], ["system", "other_cpu", "%", [0, 100]], ["system", "game_thread", "%", [0, 100]], ["system", "cpu_mhz", "MHz", null], ["system", "ram_free_mb", "MB", null], ["system", "commit_pct", "%", [0, 100]],
     ["vrchat", "vrchat_cpu", "%", [0, 100]], ["vrchat", "vrchat_gpu", "%", [0, 100]], ["vrchat", "vrchat_mb", "MB", null],
     ["vrchat", "vrc_players", "", null], ["vrchat", "vrc_avatar_loads", "", null], ["vrchat", "vrc_avatar_dl_mb", "MB", null],
     ["vrchat", "vrc_err", "", null],
@@ -35,7 +35,7 @@
     ["context", "pose_rec", "", null], ["context", "getframe_slow", "", null],
     ["steamvr", "vr_fps", "fps", [0, 144]], ["steamvr", "vr_app_fps", "fps", [0, 144]], ["steamvr", "vr_dropped", "", null],
     ["steamvr", "vr_reproj", "", null], ["steamvr", "vr_app_gpu_ms", "ms", null], ["steamvr", "vr_app_gpu_ms_max", "ms", null],
-    ["steamvr", "vr_cmp_gpu_ms", "ms", null], ["steamvr", "vr_frame_ms", "ms", null],
+    ["steamvr", "vr_cmp_gpu_ms", "ms", null], ["steamvr", "vr_frame_ms", "ms", null], ["steamvr", "vr_frame_ms_max", "ms", null],
   ].map(([group, key, unit, range]) => ({ group, key, unit, range }));
   const PALETTE = ["#6d86ff", "#ff6b8b", "#2fbfb5", "#f5a524", "#a77cf6", "#e93d82", "#3aa0ff", "#47b866", "#c08a5c", "#8f7cf0", "#f76b15", "#7a86a8"];
   const DEFAULT_SELECTION = ["drv_fps", "vr_app_fps", "hmd_fps", "enc_avg100_ms", "ping_avg", "gpu_util"];
@@ -47,6 +47,8 @@
     ["avatar", (e) => e.src === "vrchat" && e.kind === "avatar_suspect", "#d6409f"],
     ["freeze", (e) => e.kind === "freeze_suspect", "#f5a524"],
     ["gpu_held", (e) => e.kind === "gpu_held", "#c2410c"],
+    ["cpu_held", (e) => e.kind === "cpu_held", "#7c4a03"],
+    ["cpu_limited", (e) => e.kind === "cpu_limited", "#a16207"],
     ["incident", (e) => e.kind === "incident", "#8e4ec6"],
     ["settings", (e) => e.src === "settings" || e.kind === "encoder_config" || (e.src === "logger" && e.kind === "streamer"), "#0091ff"],
     ["world", (e) => e.src === "vrchat" && e.kind === "world", "#3e9b4f"],

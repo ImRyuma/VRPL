@@ -220,8 +220,8 @@ namespace VRPerformanceLogger
 
         /// <summary>
         /// Adds the main adapter's values that are not in the row yet. gpuByPid, when not null and empty, gets
-        /// pid -> {3D %, encoder %} from the counters (what NVML gives on NVIDIA). counters: false skips the performance
-        /// counters (about 6 ms of CPU a read) when NVML already measures the load.
+        /// pid -> {3D %, encoder %} from the counters (what NVML gives on NVIDIA). counters: false skips the engines'
+        /// counters (about 6 ms of CPU a read) when NVML already measures the load; the memory's are always read.
         /// </summary>
         public void Sample(Dictionary<string, double> row, Dictionary<int, double[]> gpuByPid, bool counters)
         {
@@ -255,9 +255,9 @@ namespace VRPerformanceLogger
                 if (Query(hMain, Q_NODEPERFDATA, ref nd) && nd.Frequency > 0) Put(row, "gpu_clk", nd.Frequency / 1e6);
                 else if (!perfSeen) nodeOk = false;
             }
-            if (!counters) return;
             LoadCounters();
-            if (engines != null) SampleCounters(main, row, gpuByPid);
+            SampleMemory(main, row);
+            if (counters && engines != null) SampleCounters(main, row, gpuByPid);
         }
 
         static double VendorCode(string v)
@@ -318,20 +318,27 @@ namespace VRPerformanceLogger
                 if (dec.Count > 0) Put(row, "dec_util", Math.Min(100, dec.Max()));
                 if (gpuByPid != null && gpuByPid.Count == 0)
                     foreach (var kv in perPid) gpuByPid[kv.Key] = new[] { Math.Round(Math.Min(100, kv.Value[0])), Math.Round(Math.Min(100, kv.Value[1])) };
-
-                if (memory != null)
-                {
-                    var mem = memory.ReadCategory();
-                    foreach (var pair in new[] { new[] { "Dedicated Usage", "vram_mb" }, new[] { "Shared Usage", "gpu_shared_mb" } })
-                    {
-                        var c = mem[pair[0]];
-                        if (c == null) continue;
-                        foreach (InstanceData inst in c.Values)
-                            if (inst.InstanceName.ToLowerInvariant().IndexOf(tag, StringComparison.Ordinal) >= 0) { Put(row, pair[1], inst.RawValue / 1048576.0); break; }
-                    }
-                }
             }
             catch (Exception ex) { Log.ErrorOnce("gpu-engine", "GPU engine counters failed", ex); }
+        }
+
+        /// <summary>Video memory in use, and what the programs keep in the RAM for the GPU (video memory that overflows ends there).</summary>
+        void SampleMemory(GpuAdapter main, Dictionary<string, double> row)
+        {
+            if (memory == null) return;
+            string tag = main.LuidTag.ToLowerInvariant();
+            try
+            {
+                var mem = memory.ReadCategory();
+                foreach (var pair in new[] { new[] { "Dedicated Usage", "vram_mb" }, new[] { "Shared Usage", "gpu_shared_mb" } })
+                {
+                    var c = mem[pair[0]];
+                    if (c == null) continue;
+                    foreach (InstanceData inst in c.Values)
+                        if (inst.InstanceName.ToLowerInvariant().IndexOf(tag, StringComparison.Ordinal) >= 0) { Put(row, pair[1], inst.RawValue / 1048576.0); break; }
+                }
+            }
+            catch (Exception ex) { Log.ErrorOnce("gpu-memory", "GPU memory counters failed", ex); }
         }
 
         /// <summary>Hardware video encoder engines: "VideoEncode" (NVIDIA, Intel), "VideoCodec" (AMD VCN, encode and decode).</summary>

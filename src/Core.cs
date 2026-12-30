@@ -88,6 +88,13 @@ namespace VRPerformanceLogger
         double slowStepMs;
         /// <summary>The last 3 minutes, one entry per streaming second: 0 the GPU is free, 1 a limit holds it, 2 and it is too slow (HeldLong).</summary>
         readonly Queue<int> gpuHeld = new Queue<int>();
+        /// <summary>The same for the processor: 2 = the game's busiest thread is too slow, 0 = it is not.</summary>
+        readonly Queue<int> cpuHeld = new Queue<int>();
+        /// <summary>The same for the processor's speed: 1 = 20 % or more under its usual one, 2 = and pictures are lost.</summary>
+        readonly Queue<int> cpuLow = new Queue<int>();
+        /// <summary>The processor's speed in the last 3 minutes, and the best 3 minutes of this PC (MHz, kept in state.ini).</summary>
+        readonly Queue<double> cpuSpeed = new Queue<double>();
+        double usualMhz = double.NaN;
         readonly object tickLock = new object();
 
         Session session;
@@ -109,9 +116,10 @@ namespace VRPerformanceLogger
         /// <summary>The last freeze alert of this run: when, and its message (cause first).</summary>
         public volatile string LastFreezeText;
         public DateTime LastFreezeLocal = DateTime.MinValue;
-        /// <summary>The last "GPU held back" alert of this run: when, and its message.</summary>
-        public volatile string GpuHeldText;
-        public DateTime GpuHeldLocal = DateTime.MinValue;
+        /// <summary>The last "GPU held back" or "limited by the processor" alert of this run: its title's key, its message and when.</summary>
+        public volatile string PcAlertText;
+        public volatile string PcAlertKey;
+        public DateTime PcAlertLocal = DateTime.MinValue;
 
         public Core(Config cfg)
         {
@@ -493,6 +501,9 @@ namespace VRPerformanceLogger
             WriteAggregated(session, agg.Add(now, row));
             Detect(row);
             LastRow = row;
+            var game = snap == null ? null : snap.FirstOrDefault(p => p.Pid != 0 && p.Pid == openvr.ScenePid)
+                       ?? snap.FirstOrDefault(p => string.Equals(p.Name, "VRChat.exe", StringComparison.OrdinalIgnoreCase));
+            ProcessSnapshot.WatchPid = game != null ? game.Pid : 0;   // its threads are read from the next second on
             if ((utc - lastProcListUtc).TotalMinutes >= 5)
             {
                 lastProcListUtc = utc;
@@ -557,6 +568,9 @@ namespace VRPerformanceLogger
                 lasting.Clear();
                 lastingTold.Clear();
                 gpuHeld.Clear();
+                cpuHeld.Clear();
+                cpuLow.Clear();
+                cpuSpeed.Clear();
                 encoderConfig = null;   // every session tells its encoder settings
                 pinger.Enabled = true;
                 if (adb != null) adb.Active = true;
@@ -882,7 +896,7 @@ namespace VRPerformanceLogger
             double t = Get(row, "gpu_temp");
             double hot = gpu != null && gpu.Main != null && !double.IsNaN(gpu.Main.TempWarnC) ? Math.Min(87, gpu.Main.TempWarnC) : 87;
             Lasting("gpu_hot", t >= hot, t < hot - 3, "GPU at " + Fmt.Num(t) + " C");
-            if (Get(row, "streaming") != 1) gpuHeld.Clear();
+            if (Get(row, "streaming") != 1) { gpuHeld.Clear(); cpuHeld.Clear(); cpuLow.Clear(); cpuSpeed.Clear(); }
             else
             {
                 string limit = GpuLimit(Get(row, "throttle"), nvml.PowerLimitW, nvml.MaxPowerW);
@@ -893,9 +907,20 @@ namespace VRPerformanceLogger
                     string text = GpuHeldMessage(limit, nvml.PowerLimitW, nvml.MaxPowerW, t);
                     Emit("detector", "gpu_held", "warning", text, null, 2, null, "limit", limit, "power_limit_w", nvml.PowerLimitW, "power_max_w", nvml.MaxPowerW,
                          "gpu_w", Get(row, "gpu_w"), "gpu_temp", t, "gpu_clk", Get(row, "gpu_clk"), "app_gpu_ms", appGpu, "throttle", Get(row, "throttle"));
-                    GpuHeldLocal = DateTime.Now;
-                    GpuHeldText = text;
+                    PcAlert("app.gpu_held", text);
                 }
+                double thread = Get(row, "game_thread"), appFps = Get(row, "vr_app_fps"), other = Get(row, "other_cpu"), mhz = Get(row, "cpu_mhz"), hz = Get(row, "vr_hz");
+                double cpuMs = CpuMs(thread, appFps);
+                bool cpuSlow = CpuTooSlow(cpuMs, appGpu, fps, hz);
+                if (HeldLong(cpuHeld, cpuSlow ? 2 : 0) && cpuSlow && lasting.Add("cpu_limited"))
+                {
+                    string text = CpuLimitedMessage(cpuMs, hz, other, sys.TopOthers);
+                    Emit("detector", "cpu_limited", "warning", text, null, 2, null, "game_thread", thread, "thread_ms", cpuMs, "app_gpu_ms", appGpu, "vr_app_fps", appFps,
+                         "cpu_mhz", mhz, "other_cpu", other, "others", sys.TopOthers);
+                    PcAlert("app.cpu_limited", text);
+                }
+                CpuSpeed(row, mhz, fps < 0.9 * hz);
+                Lasting("cpu_shared", other >= 30, other < 20, "other programs use " + Fmt.Num(Math.Round(other)) + " % of the processor: " + sys.TopOthers);
             }
             double ram = Get(row, "ram_free_mb");
             double reserved = Get(row, "commit_pct");
@@ -921,6 +946,51 @@ namespace VRPerformanceLogger
 
         /// <summary>Pictures are lost and the GPU is why: the game takes over 80 % of a picture's time on it (SteamVR and the encoder need the rest).</summary>
         internal static bool GpuTooSlow(double appGpuMs, double fps, double hz) { return appGpuMs > 800 / hz && fps < 0.9 * hz; }
+
+        /// <summary>
+        /// A processor held back by a power or heat limit. Windows does not tell the limit, so its speed is compared with the best
+        /// 3 minutes this PC had in VR. The user's threshold is 20 %: a balanced mode took only 4 % off a laptop, which costs nothing.
+        /// shortcut: the best speed never goes down, a slower processor put in the same PC needs state.ini deleted.
+        /// </summary>
+        void CpuSpeed(Dictionary<string, double> row, double mhz, bool lost)
+        {
+            if (!(mhz > 0)) return;
+            if (double.IsNaN(usualMhz) && !(Fmt.TryD(LoadState(StateFile, "usual_cpu_mhz"), out usualMhz) && usualMhz > 0)) usualMhz = 0;
+            cpuSpeed.Enqueue(mhz);
+            while (cpuSpeed.Count > 180) cpuSpeed.Dequeue();
+            double median = cpuSpeed.Count == 180 && ticks % 30 == 0 ? Stats.Median(cpuSpeed) : 0;
+            if (median > usualMhz * 1.01) { usualMhz = median; SaveState(StateFile, "usual_cpu_mhz", Fmt.Num(Math.Round(median))); }
+            bool low = CpuHeld(mhz, usualMhz);
+            if (!HeldLong(cpuLow, low ? lost ? 2 : 1 : 0) || !low || !lasting.Add("cpu_held")) return;
+            string text = "Processor at " + Fmt.Num(Math.Round(mhz)) + " MHz, " + Fmt.Num(Math.Round(100 - 100 * mhz / usualMhz)) + " % under its usual " + Fmt.Num(Math.Round(usualMhz))
+                        + ". Check the PC's performance mode, its charger and its cooling";
+            Emit("detector", "cpu_held", "warning", text, null, 2, null, "cpu_mhz", mhz, "usual_mhz", usualMhz, "game_thread", Get(row, "game_thread"), "cpu", Get(row, "cpu"));
+            PcAlert("app.cpu_held", text);
+        }
+
+        internal static bool CpuHeld(double mhz, double usualMhz) { return mhz <= 0.8 * usualMhz; }
+
+        void PcAlert(string key, string text)
+        {
+            PcAlertLocal = DateTime.Now;
+            PcAlertKey = key;
+            PcAlertText = text;
+        }
+
+        /// <summary>Processor time of the game's busiest thread for one picture. From its load and the pictures of the game.</summary>
+        internal static double CpuMs(double threadPct, double appFps) { return appFps >= 5 ? threadPct * 10 / appFps : double.NaN; }
+
+        /// <summary>
+        /// Pictures are lost and the processor is why: the game's busiest thread needs over 80 % of a picture's time, and longer than
+        /// the GPU. No clock: a laptop's lower mode took only 4 % off it, and a thread at its limit looks the same at any speed.
+        /// </summary>
+        internal static bool CpuTooSlow(double cpuMs, double appGpuMs, double fps, double hz) { return cpuMs > 800 / hz && cpuMs > appGpuMs && fps < 0.9 * hz; }
+
+        internal static string CpuLimitedMessage(double cpuMs, double hz, double other, string others)
+        {
+            return "The game is limited by the processor: one of its threads needs " + Fmt.Num(Math.Round(cpuMs)) + " ms per picture, the headset leaves " + Fmt.Num(Math.Round(1000 / hz, 1)) + " ms"
+                 + (other >= 20 ? ". Other programs use " + Fmt.Num(Math.Round(other)) + " %: " + others : "");
+        }
 
         /// <summary>Adds a second (0 free, 1 held, 2 held and too slow); true when 80 % of the last 3 minutes were held and a quarter too slow.</summary>
         internal static bool HeldLong(Queue<int> seconds, int now)
@@ -1090,22 +1160,28 @@ namespace VRPerformanceLogger
 
         IPAddress LoadHeadsetIp()
         {
-            try
-            {
-                if (!File.Exists(StateFile)) return null;
-                foreach (string l in File.ReadAllLines(StateFile))
-                {
-                    IPAddress ip;
-                    if (l.StartsWith("headset_ip=") && IPAddress.TryParse(l.Substring(11).Trim(), out ip) && HeadsetFinder.IsLan(ip)) return ip;
-                }
-            }
-            catch { }
-            return null;
+            IPAddress ip;
+            return IPAddress.TryParse(LoadState(StateFile, "headset_ip"), out ip) && HeadsetFinder.IsLan(ip) ? ip : null;
         }
 
-        void SaveHeadsetIp(IPAddress ip)
+        void SaveHeadsetIp(IPAddress ip) { SaveState(StateFile, "headset_ip", ip.ToString()); }
+
+        /// <summary>A value kept from one run to the next, "" when unknown.</summary>
+        internal static string LoadState(string file, string key)
         {
-            try { File.WriteAllText(StateFile, "headset_ip=" + ip + "\n"); } catch { }
+            try { return File.ReadAllLines(file).Where(l => l.StartsWith(key + "=")).Select(l => l.Substring(key.Length + 1).Trim()).FirstOrDefault() ?? ""; }
+            catch (Exception) { return ""; }   // no file yet
+        }
+
+        internal static void SaveState(string file, string key, string value)
+        {
+            try
+            {
+                var lines = File.Exists(file) ? File.ReadAllLines(file).Where(l => !l.StartsWith(key + "=")).ToList() : new List<string>();
+                lines.Add(key + "=" + value);
+                File.WriteAllLines(file, lines);
+            }
+            catch (Exception ex) { Log.ErrorOnce("state", "state.ini not saved", ex); }
         }
 
         string CollectStatic(bool mid)

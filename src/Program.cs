@@ -834,6 +834,28 @@ namespace VRPerformanceLogger
                   && Core.GpuLimit(4, no, 140) == null && Core.GpuLimit(4, 62, no) == null);
             Check(o, "too slow needs lost pictures and a busy GPU, at any headset rate", Core.GpuTooSlow(10.4, 78, 90) && Core.GpuTooSlow(12, 60, 72) && !Core.GpuTooSlow(10.4, 90, 90)
                   && !Core.GpuTooSlow(6, 40, 90) && !Core.GpuTooSlow(10.4, 71, 72) && !Core.GpuTooSlow(no, 40, 90) && !Core.GpuTooSlow(20, 40, no));
+            Check(o, "a game whose thread is slower than the GPU and the headset's rate is limited by the processor", Core.CpuTooSlow(Core.CpuMs(74, 37), 14, 37, 90)
+                  && !Core.CpuTooSlow(Core.CpuMs(74, 37), 25, 37, 90) && !Core.CpuTooSlow(Core.CpuMs(74, 90), 5, 90, 90) && !Core.CpuTooSlow(Core.CpuMs(20, 45), 5, 45, 90)
+                  && !Core.CpuTooSlow(Core.CpuMs(no, 37), 14, 37, 90) && !Core.CpuTooSlow(Core.CpuMs(100, 0), 14, 0, 90));
+            string limited = Core.CpuLimitedMessage(20, 90, 12, "a.exe 9 %");
+            Check(o, "the processor's message names the other programs only when they matter", limited.EndsWith("20 ms per picture, the headset leaves 11.1 ms")
+                  && Core.CpuLimitedMessage(20, 90, 35, "a.exe 30 %").EndsWith("11.1 ms. Other programs use 35 %: a.exe 30 %"), limited);
+            Check(o, "a processor 20 % under its usual speed is held back, 4 % is not", Core.CpuHeld(3619, 5217) && Core.CpuHeld(3792, 4740) && !Core.CpuHeld(4550, 4740) && !Core.CpuHeld(3619, 0) && !Core.CpuHeld(no, 4740));
+            string stateFile = Path.Combine(Path.GetTempPath(), "vrpl_selftest_state_" + Process.GetCurrentProcess().Id + ".ini");
+            Core.SaveState(stateFile, "headset_ip", "10.0.0.2"); Core.SaveState(stateFile, "usual_cpu_mhz", "4740"); Core.SaveState(stateFile, "headset_ip", "10.0.0.3");
+            Check(o, "state.ini keeps each value", Core.LoadState(stateFile, "headset_ip") == "10.0.0.3" && Core.LoadState(stateFile, "usual_cpu_mhz") == "4740" && Core.LoadState(stateFile, "x") == "");
+            File.Delete(stateFile);
+            int me = Process.GetCurrentProcess().Id;
+            ProcessSnapshot.WatchPid = me;
+            var load = new SystemSampler();
+            load.Sample(ProcessSnapshot.Take(), 1, new Dictionary<string, double>(), null);
+            var busy = Stopwatch.StartNew();
+            while (busy.ElapsedMilliseconds < 400) { }
+            var loadRow = new Dictionary<string, double>();
+            load.Sample(ProcessSnapshot.Take(), busy.Elapsed.TotalSeconds, loadRow, null);
+            ProcessSnapshot.WatchPid = 0;
+            Check(o, "a thread that never waits reads about 100 % of a processor", loadRow["game_thread"] > 70 && loadRow["game_thread"] < 115 && loadRow["other_cpu"] > 0 && loadRow["other_cpu"] <= 100,
+                  Fmt.Num(loadRow["game_thread"]) + " / " + Fmt.Num(loadRow["other_cpu"]) + " " + load.TopOthers);
             var secs = new Queue<int>();
             Check(o, "held back is told after 3 minutes, not before", Enumerable.Range(0, 179).All(i => !Core.HeldLong(secs, i % 3 == 0 ? 2 : 1)) && Core.HeldLong(secs, 1));
             secs.Clear();

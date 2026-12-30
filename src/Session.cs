@@ -48,7 +48,10 @@ namespace VRPerformanceLogger
             "vr_fps", "vr_app_fps", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion", "vr_app_gpu_ms", "vr_app_gpu_ms_max",
             "vr_cmp_gpu_ms", "vr_cmp_cpu_ms", "vr_frame_ms", "vr_hz",
             // VRChat log: avatars loaded (each one can make a frame hitch) and avatar MB downloaded
-            "vrc_avatar_loads", "vrc_avatar_dl_mb"
+            "vrc_avatar_loads", "vrc_avatar_dl_mb",
+            // what holds the game back on the processor's side: every program but the VR ones (CPU %), the game's busiest
+            // thread (% of one processor), and its longest frame
+            "other_cpu", "game_thread", "vr_frame_ms_max"
         };
 
         /// <summary>Counters default to 0 instead of empty.</summary>
@@ -68,7 +71,7 @@ namespace VRPerformanceLogger
         public static readonly HashSet<string> MaxOver = new HashSet<string>
         {
             "streaming", "dashboard", "pose_gap_ms", "task_delay_ms", "ping_max", "enc_lat_ms", "net_queue_ms", "gpu_temp", "hmd_temp_c", "hmd_thermal",
-            "vram_mb", "commit_pct", "nvenc_sess", "vr_app_gpu_ms_max"
+            "vram_mb", "commit_pct", "nvenc_sess", "vr_app_gpu_ms_max", "vr_frame_ms_max", "gpu_shared_mb"
         };
         public static readonly HashSet<string> MinOver = new HashSet<string> { "drv_fps_min", "hmd_slack_ms", "ram_free_mb", "hmd_rssi", "batt_hmd", "hmd_batt" };
         public static readonly HashSet<string> LastOf = new HashSet<string>
@@ -98,14 +101,14 @@ namespace VRPerformanceLogger
         public static readonly string[] SummaryAll =
         {
             "gpu_util", "gpu_temp", "gpu_w", "gpu_clk", "enc_util", "vram_mb", "cpu", "ram_free_mb", "vrchat_cpu", "vrchat_mb",
-            "vrserver_cpu", "vrserver_enc", "other_enc", "vrc_players", "batt_hmd", "streamer_cpu", "streamer_enc"
+            "vrserver_cpu", "vrserver_enc", "other_enc", "vrc_players", "other_cpu", "gpu_shared_mb", "batt_hmd", "streamer_cpu", "streamer_enc"
         };
         public static readonly string[] SummaryStream =
         {
             "drv_fps", "ping_avg", "ping_max", "net_tx_mbps", "enc_avg100_ms", "enc_lat_ms", "frame_kb", "pose_gap_ms", "nvenc_fps",
             "nvenc_lat_us", "hmd_fps", "hmd_kbps", "hmd_total_ms", "hmd_render_ms", "hmd_encode_ms", "hmd_decode_ms",
             "hmd_transport_ms", "hmd_rssi", "hmd_tx_link", "hmd_temp_c", "drv_enc_fps", "drv_kbps", "net_queue_ms", "drv_rtt_ms", "hmd_slack_ms",
-            "vr_fps", "vr_app_fps", "vr_app_gpu_ms", "vr_app_gpu_ms_max", "vr_cmp_gpu_ms", "vr_frame_ms"
+            "vr_fps", "vr_app_fps", "vr_app_gpu_ms", "vr_app_gpu_ms_max", "vr_cmp_gpu_ms", "vr_frame_ms", "vr_frame_ms_max", "game_thread"
         };
         public static readonly string[] SummarySums = { "pose_rec", "sync_fail", "dash_open", "getframe_slow", "audio_ovf", "svc_err", "drv_err", "vrc_err", "ping_loss", "tcp_retrans",
             "enc_wait", "enc_skip_busy", "enc_skip_net", "hmd_replaced", "vr_dropped", "vr_mispresent", "vr_reproj", "vr_motion" };
