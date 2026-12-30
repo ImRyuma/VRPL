@@ -501,6 +501,16 @@ namespace VRPerformanceLogger
             }
             if (freeze.Visible != showFreeze) { freeze.Visible = showFreeze; live.PerformLayout(); }
 
+            // Another program (NewLink) may have written another mode in user.ini.
+            int mode = Array.IndexOf(Measures.Modes, cfg.Collect);
+            if (mode != collectBox.SelectedIndex)
+            {
+                loading = true;
+                collectBox.SelectedIndex = mode;
+                loading = false;
+                ShowCollect();
+            }
+
             // NewLink sets the row interval from its own page (settings.ini); show what is in use.
             int now = core.SampleSecNow;
             string note = now != cfg.SampleSec && st != null && st.Id == "newlink" ? Texts.T("app.sample.newlink", "sec", now) : Texts.T("app.sample.note");

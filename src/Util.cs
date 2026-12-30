@@ -284,6 +284,11 @@ namespace VRPerformanceLogger
 
         public void LoadUser() { Read(UserFile, UserKeys); }
 
+        /// <summary>Only what is collected: the window writes it there, and so may another program (NewLink) while the logger runs.</summary>
+        public void LoadCollect() { Read(UserFile, new[] { "collect", "collect_items" }); }
+
+        public string CollectKey { get { return Collect == "custom" ? "custom:" + string.Join(",", CollectItems) : Collect; } }
+
         /// <summary>Writes the window's settings to user.ini in one step.</summary>
         public void SaveUser()
         {
@@ -292,7 +297,7 @@ namespace VRPerformanceLogger
             sb.Append("sample_sec = ").Append(SampleSec).Append("\r\n");
             sb.Append("language = ").Append(Language).Append("\r\n");
             sb.Append("collect = ").Append(Collect).Append("\r\n");
-            if (Collect == "custom") sb.Append("collect_items = ").Append(string.Join(", ", CollectItems)).Append("\r\n");
+            sb.Append("collect_items = ").Append(string.Join(", ", CollectItems)).Append("\r\n");
             Directory.CreateDirectory(DataDir);
             string tmp = UserFile + ".tmp";
             File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));

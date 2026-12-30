@@ -672,6 +672,14 @@ namespace VRPerformanceLogger
             var u1 = new Config { DataDir = ud, Streamer = "pico", SampleSec = 7, Language = "ja", Collect = "custom", CollectItems = new[] { "cpu", "logs" } };
             u1.SaveUser();
             File.AppendAllText(u1.UserFile, "ping_hz = 9\n");
+            var follow = new Config { DataDir = ud };
+            follow.LoadUser();
+            File.WriteAllText(u1.UserFile, File.ReadAllText(u1.UserFile).Replace("collect = custom", "collect = essential").Replace("sample_sec = 7", "sample_sec = 9"));
+            follow.LoadCollect();
+            bool switched = follow.CollectKey == "essential" && follow.SampleSec == 7;
+            File.WriteAllText(u1.UserFile, File.ReadAllText(u1.UserFile).Replace("collect = essential", "collect = custom").Replace("sample_sec = 9", "sample_sec = 7"));
+            follow.LoadCollect();
+            Check(o, "a mode that another program writes in user.ini is followed, and the custom list survives", switched && follow.CollectKey == "custom:cpu,logs", follow.CollectKey);
             var u2 = new Config { DataDir = ud };
             u2.LoadUser();
             Directory.Delete(ud, true);

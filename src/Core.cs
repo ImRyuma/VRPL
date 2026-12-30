@@ -196,16 +196,36 @@ namespace VRPerformanceLogger
             {
                 Cfg.Collect = mode;
                 Cfg.CollectItems = items;
-                UseCollect();
-                Emit("logger", "collect", "info", "collected data: " + mode, null, 10, null, "mode", mode, "not_collected", NotCollected());
-                if (session == null) return;
-                foreach (var src in Sources) src.Raw = RawFor(session, src.Id);
-                RefreshStatic(session);
+                ChangeCollect();
             });
+        }
+
+        void ChangeCollect()
+        {
+            UseCollect();
+            Emit("logger", "collect", "info", "collected data: " + Cfg.Collect, null, 10, null, "mode", Cfg.Collect, "not_collected", NotCollected());
+            if (session == null) return;
+            foreach (var src in Sources) src.Raw = RawFor(session, src.Id);
+            RefreshStatic(session);
+        }
+
+        DateTime userFileStamp;
+        string collectInUse;
+
+        /// <summary>user.ini changed, by the window or by another program: its mode applies now. Only the file's date is looked at otherwise.</summary>
+        void CheckUserFile()
+        {
+            DateTime stamp = File.GetLastWriteTimeUtc(Cfg.UserFile);
+            if (stamp == userFileStamp) return;
+            try { Cfg.LoadCollect(); }
+            catch (IOException) { return; }   // being written: read at the next tick
+            userFileStamp = stamp;
+            if (Cfg.CollectKey != collectInUse) ChangeCollect();
         }
 
         void UseCollect()
         {
+            collectInUse = Cfg.CollectKey;
             Measures.Use(Measures.Of(Cfg.Collect, Cfg.CollectItems));
             Log.Info("collected data: " + Cfg.Collect);
         }
@@ -389,6 +409,8 @@ namespace VRPerformanceLogger
                 {
                     try { a(); } catch (Exception ex) { Log.ErrorOnce("inbox", "posted action failed", ex); }
                 }
+
+                try { CheckUserFile(); } catch (Exception ex) { Log.ErrorOnce("user.ini", "user.ini not read", ex); }
 
                 List<ProcInfo> snap = null;
                 bool slow = session == null || (utc - lastSnapUtc).TotalSeconds >= (Measures.Programs ? 4.5 : 9.5);   // 5 or 10 s, ticks are a few ms late

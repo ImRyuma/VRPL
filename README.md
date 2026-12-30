@@ -201,7 +201,7 @@ statistics always use every second.
 | Key | Default | Meaning |
 |---|---|---|
 | `streamer` | `auto` | `auto`, `newlink`, `pico`, `alvr`, `vd`, `steamlink`, `none` (see above) |
-| `collect` | `full` | what is collected, also in the window: `essential` (what the freeze alerts and their causes need, no copy of the logs), `standard` (adds the programs, VRChat, the headset's battery and Wi-Fi, the logs), `full`, or `custom` with the items of `collect_items`. What is left out is not measured, its columns stay empty, and an alert that needs it does not come: the processor alerts start at `standard`. A session's `session.json` tells its mode |
+| `collect` | `full` | what is collected, also in the window: `essential` (what the freeze alerts and their causes need, no copy of the logs), `standard` (adds the programs, VRChat, the headset's battery and Wi-Fi, the logs), `full`, or `custom` with the items of `collect_items`. What is left out is not measured, its columns stay empty, and an alert that needs it does not come: the processor alerts start at `standard`. A session's `session.json` tells its mode. The window writes `collect` in `user.ini` (data folder) and follows it: another program may change that line while the logger runs, it applies within 5 seconds. It should keep the file's other lines |
 | `openvr` | `auto` | `off` disables SteamVR's frame timing (`vr_*` columns, headset driver name for `auto`) |
 | `alvr_port` | `8082` | ALVR's `connection.web_server_port` |
 | `data_dir` | `%LOCALAPPDATA%\VRPerformanceLogger` | where sessions are stored |
