@@ -85,7 +85,8 @@ namespace VRPerformanceLogger
                 long prev;
                 bool had = lastCpu.TryGetValue(k, out prev);
                 lastCpu[k] = p.CpuTime;
-                double cpu = had && dtSec > 0 ? 100.0 * (p.CpuTime - prev) / (dtSec * 1e7 * ncpu) : double.NaN;
+                double cpu = (had || warm) && dtSec > 0 ?   // not there last time: a new process, all its time is new (compilers live under a second)
+                              100.0 * (p.CpuTime - prev) / (dtSec * 1e7 * ncpu) : double.NaN;
                 if (p.ThreadCpu != null) row["game_thread"] = BusiestThread(p, dtSec);
                 if (group == null)
                 {
@@ -106,7 +107,9 @@ namespace VRPerformanceLogger
             foreach (long k in lastCpu.Keys) if (!seen.Contains(k)) dead.Add(k);
             foreach (long k in dead) lastCpu.Remove(k);
 
-            if (warm) row["other_cpu"] = others.Values.Sum();
+            // What is left of the whole, so that programs that ended since the last sample count too.
+            double all;
+            if (warm && row.TryGetValue("cpu", out all)) row["other_cpu"] = Math.Max(0, all - cpuBy.Values.Where(x => !double.IsNaN(x)).Sum());
             TopOthers = string.Join(", ", others.Where(kv => kv.Value >= 1).OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key + " " + Fmt.Num(Math.Round(kv.Value)) + " %"));
             foreach (var kv in cpuBy) row[kv.Key + "_cpu"] = kv.Value;
             foreach (var kv in memBy) row[kv.Key + "_mb"] = kv.Value;

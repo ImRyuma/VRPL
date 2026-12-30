@@ -845,6 +845,8 @@ namespace VRPerformanceLogger
             if (double.IsNaN(fps) || shown < fps) fps = shown;
             double tx = Get(row, "net_tx_mbps"), loss = Get(row, "ping_loss"), pmax = Get(row, "ping_max"), gap = Get(row, "pose_gap_ms");
             double appGpu = Get(row, "vr_app_gpu_ms"), appGpuMax = Get(row, "vr_app_gpu_ms_max"), gpuUtil = Get(row, "gpu_util"), enc = Get(row, "enc_avg100_ms");
+            // The game's own rate: with its menu open, SteamVR counts 90 pictures a second for a game that draws 50.
+            double frameMs = Get(row, "vr_frame_ms"), gameFps = frameMs > 0 && 1000 / frameMs < fps ? 1000 / frameMs : fps;
             double skipNet = Get(row, "enc_skip_net"), queue = Get(row, "net_queue_ms");
             // A headset that never answers pings (blocked, or another address) proves nothing by not answering.
             if (pmax >= 0) lastPingUtc = DateTime.UtcNow;
@@ -900,7 +902,7 @@ namespace VRPerformanceLogger
             else
             {
                 string limit = GpuLimit(Get(row, "throttle"), nvml.PowerLimitW, nvml.MaxPowerW);
-                bool slow = GpuTooSlow(appGpu, fps, Get(row, "vr_hz"));
+                bool slow = GpuTooSlow(appGpu, gameFps, Get(row, "vr_hz"));
                 // Once per session: a limit that comes and goes (temperature) would repeat the same advice.
                 if (HeldLong(gpuHeld, limit == null ? 0 : slow ? 2 : 1) && limit != null && lasting.Add("gpu_held"))
                 {
@@ -909,17 +911,17 @@ namespace VRPerformanceLogger
                          "gpu_w", Get(row, "gpu_w"), "gpu_temp", t, "gpu_clk", Get(row, "gpu_clk"), "app_gpu_ms", appGpu, "throttle", Get(row, "throttle"));
                     PcAlert("app.gpu_held", text);
                 }
-                double thread = Get(row, "game_thread"), appFps = Get(row, "vr_app_fps"), other = Get(row, "other_cpu"), mhz = Get(row, "cpu_mhz"), hz = Get(row, "vr_hz");
-                double cpuMs = CpuMs(thread, appFps);
-                bool cpuSlow = CpuTooSlow(cpuMs, appGpu, fps, hz);
+                double thread = Get(row, "game_thread"), other = Get(row, "other_cpu"), mhz = Get(row, "cpu_mhz"), hz = Get(row, "vr_hz");
+                double cpuMs = CpuMs(thread, frameMs);
+                bool cpuSlow = CpuTooSlow(cpuMs, appGpu, gameFps, hz);
                 if (HeldLong(cpuHeld, cpuSlow ? 2 : 0) && cpuSlow && lasting.Add("cpu_limited"))
                 {
                     string text = CpuLimitedMessage(cpuMs, hz, other, sys.TopOthers);
-                    Emit("detector", "cpu_limited", "warning", text, null, 2, null, "game_thread", thread, "thread_ms", cpuMs, "app_gpu_ms", appGpu, "vr_app_fps", appFps,
+                    Emit("detector", "cpu_limited", "warning", text, null, 2, null, "game_thread", thread, "thread_ms", cpuMs, "app_gpu_ms", appGpu, "frame_ms", frameMs,
                          "cpu_mhz", mhz, "other_cpu", other, "others", sys.TopOthers);
                     PcAlert("app.cpu_limited", text);
                 }
-                CpuSpeed(row, mhz, fps < 0.9 * hz);
+                CpuSpeed(row, mhz, gameFps < 0.9 * hz);
                 Lasting("cpu_shared", other >= 30, other < 20, "other programs use " + Fmt.Num(Math.Round(other)) + " % of the processor: " + sys.TopOthers);
             }
             double ram = Get(row, "ram_free_mb");
@@ -977,8 +979,8 @@ namespace VRPerformanceLogger
             PcAlertText = text;
         }
 
-        /// <summary>Processor time of the game's busiest thread for one picture. From its load and the pictures of the game.</summary>
-        internal static double CpuMs(double threadPct, double appFps) { return appFps >= 5 ? threadPct * 10 / appFps : double.NaN; }
+        /// <summary>Processor time of the game's busiest thread for one picture, from its load and the time between two pictures.</summary>
+        internal static double CpuMs(double threadPct, double frameMs) { return frameMs > 0 ? threadPct * frameMs / 100 : double.NaN; }
 
         /// <summary>
         /// Pictures are lost and the processor is why: the game's busiest thread needs over 80 % of a picture's time, and longer than

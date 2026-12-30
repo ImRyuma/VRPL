@@ -834,9 +834,9 @@ namespace VRPerformanceLogger
                   && Core.GpuLimit(4, no, 140) == null && Core.GpuLimit(4, 62, no) == null);
             Check(o, "too slow needs lost pictures and a busy GPU, at any headset rate", Core.GpuTooSlow(10.4, 78, 90) && Core.GpuTooSlow(12, 60, 72) && !Core.GpuTooSlow(10.4, 90, 90)
                   && !Core.GpuTooSlow(6, 40, 90) && !Core.GpuTooSlow(10.4, 71, 72) && !Core.GpuTooSlow(no, 40, 90) && !Core.GpuTooSlow(20, 40, no));
-            Check(o, "a game whose thread is slower than the GPU and the headset's rate is limited by the processor", Core.CpuTooSlow(Core.CpuMs(74, 37), 14, 37, 90)
-                  && !Core.CpuTooSlow(Core.CpuMs(74, 37), 25, 37, 90) && !Core.CpuTooSlow(Core.CpuMs(74, 90), 5, 90, 90) && !Core.CpuTooSlow(Core.CpuMs(20, 45), 5, 45, 90)
-                  && !Core.CpuTooSlow(Core.CpuMs(no, 37), 14, 37, 90) && !Core.CpuTooSlow(Core.CpuMs(100, 0), 14, 0, 90));
+            Check(o, "a game whose thread is slower than the GPU and the headset's rate is limited by the processor", Core.CpuTooSlow(Core.CpuMs(74, 27), 14, 37, 90)
+                  && !Core.CpuTooSlow(Core.CpuMs(74, 27), 25, 37, 90) && !Core.CpuTooSlow(Core.CpuMs(74, 11.1), 5, 90, 90) && !Core.CpuTooSlow(Core.CpuMs(20, 22.2), 5, 45, 90)
+                  && !Core.CpuTooSlow(Core.CpuMs(no, 27), 14, 37, 90) && !Core.CpuTooSlow(Core.CpuMs(100, 0), 14, 0, 90));
             string limited = Core.CpuLimitedMessage(20, 90, 12, "a.exe 9 %");
             Check(o, "the processor's message names the other programs only when they matter", limited.EndsWith("20 ms per picture, the headset leaves 11.1 ms")
                   && Core.CpuLimitedMessage(20, 90, 35, "a.exe 30 %").EndsWith("11.1 ms. Other programs use 35 %: a.exe 30 %"), limited);
