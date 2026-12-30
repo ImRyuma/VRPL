@@ -669,13 +669,13 @@ namespace VRPerformanceLogger
 
             // user.ini: the window's settings win over config.ini, and only those keys are read from it
             string ud = Path.Combine(Path.GetTempPath(), "vrpl_selftest_user_" + Process.GetCurrentProcess().Id);
-            var u1 = new Config { DataDir = ud, Streamer = "pico", SampleSec = 7, Language = "ja" };
+            var u1 = new Config { DataDir = ud, Streamer = "pico", SampleSec = 7, Language = "ja", Collect = "custom", CollectItems = new[] { "cpu", "logs" } };
             u1.SaveUser();
             File.AppendAllText(u1.UserFile, "ping_hz = 9\n");
             var u2 = new Config { DataDir = ud };
             u2.LoadUser();
             Directory.Delete(ud, true);
-            Check(o, "user.ini round trip, other keys ignored", u2.Streamer == "pico" && u2.SampleSec == 7 && u2.Language == "ja" && u2.PingHz == 1,
+            Check(o, "user.ini round trip, other keys ignored", u2.Streamer == "pico" && u2.SampleSec == 7 && u2.Language == "ja" && u2.PingHz == 1 && u2.Collect == "custom" && string.Join(",", u2.CollectItems) == "cpu,logs",
                   u2.Streamer + "/" + u2.SampleSec + "/" + u2.Language + "/" + u2.PingHz);
             var csvCells = SessionIndex.Split("a,\"b,c\",\"say \"\"hi\"\"\",,e");
             Check(o, "sessions.csv line split", csvCells.Count == 5 && csvCells[1] == "b,c" && csvCells[2] == "say \"hi\"" && csvCells[3] == "" && csvCells[4] == "e",
@@ -866,6 +866,19 @@ namespace VRPerformanceLogger
             Check(o, "a list covers the seconds since the last one", after["game_thread"] > 20 && after["game_thread"] < 45, Fmt.Num(after["game_thread"]));
             Check(o, "a thread that never waits reads about 100 % of a processor", loadRow["game_thread"] > 70 && loadRow["game_thread"] < 115 && loadRow["other_cpu"] > 0 && loadRow["other_cpu"] <= 100,
                   Fmt.Num(loadRow["game_thread"]) + " / " + Fmt.Num(loadRow["other_cpu"]) + " " + load.TopOthers);
+            var listed = Measures.Items.SelectMany(i => i.Columns).Where(c => c != "logs" && c != "programs").Concat(Measures.Always).ToList();
+            Check(o, "every column belongs to one item of the collected data", listed.Count == listed.Distinct().Count() && new HashSet<string>(listed).SetEquals(Columns.Names),
+                  string.Join(",", Columns.Names.Except(listed).Concat(listed.Except(Columns.Names))));
+            Measures.Use(Measures.Of("essential", null));
+            bool alerts = new[] { "drv_fps", "vr_app_gpu_ms", "vr_app_gpu_ms_max", "vr_frame_ms", "gpu_util", "throttle", "enc_avg100_ms", "ping_loss", "ping_max", "net_tx_mbps", "net_queue_ms",
+                                  "enc_skip_net", "pose_gap_ms", "commit_pct", "ram_free_mb", "vram_mb", "gpu_temp" }.All(c => !Measures.Off.Contains(c));
+            var some = Columns.Line(DateTime.Now, new Dictionary<string, double> { { "drv_fps", 90 }, { "cpu_mhz", 4000 } }).Split(',');
+            Check(o, "essential keeps what the freeze alerts read and leaves the rest empty", alerts && !Measures.Programs && !Measures.On("logs")
+                  && some[2 + Array.IndexOf(Columns.Names, "drv_fps")] == "90" && some[2 + Array.IndexOf(Columns.Names, "cpu_mhz")] == "" && some[2 + Array.IndexOf(Columns.Names, "vrc_err")] == "");
+            Measures.Use(Measures.Of("custom", new[] { "cpu", "unknown" }));
+            Check(o, "custom collects only its items", Measures.On("cpu") && !Measures.On("gpu_util") && !Measures.AnyOf("gpu") && !Measures.Headset && Measures.Off.Contains("vr_app_gpu_ms"));
+            Measures.Use(Measures.Of("full", null));
+            Check(o, "full collects everything", Measures.Off.Count == 0 && Measures.Programs && Measures.Headset);
             var secs = new Queue<int>();
             Check(o, "held back is told after 3 minutes, not before", Enumerable.Range(0, 179).All(i => !Core.HeldLong(secs, i % 3 == 0 ? 2 : 1)) && Core.HeldLong(secs, 1));
             secs.Clear();

@@ -189,6 +189,32 @@ namespace VRPerformanceLogger
             Post(() => { Cfg.SampleSec = sec; SetSampleSec(sec, "window"); });
         }
 
+        /// <summary>The window changed what is collected: applies now, without cutting the session.</summary>
+        public void SetCollectSetting(string mode, string[] items)
+        {
+            Post(() =>
+            {
+                Cfg.Collect = mode;
+                Cfg.CollectItems = items;
+                UseCollect();
+                Emit("logger", "collect", "info", "collected data: " + mode, null, 10, null, "mode", mode, "not_collected", NotCollected());
+                if (session == null) return;
+                foreach (var src in Sources) src.Raw = RawFor(session, src.Id);
+                RefreshStatic(session);
+            });
+        }
+
+        void UseCollect()
+        {
+            Measures.Use(Measures.Of(Cfg.Collect, Cfg.CollectItems));
+            Log.Info("collected data: " + Cfg.Collect);
+        }
+
+        static string[] NotCollected() { return Measures.Items.Where(i => !Measures.On(i.Id)).Select(i => i.Id).ToArray(); }
+
+        /// <summary>The copy of a log's lines, null when the user does not want them.</summary>
+        static StreamWriter RawFor(Session s, string id) { return Measures.On("logs") ? s.RawWriter(id) : null; }
+
         // ------------------------------------------------------------------ streamer source
 
         /// <summary>Makes another streamer source the active one: its logs, settings files and process roles.</summary>
@@ -212,7 +238,7 @@ namespace VRPerformanceLogger
             {
                 l.SkipToEnd();   // what it wrote while not followed is not "now"
                 Sources.Add(l);
-                if (session != null) l.Raw = session.RawWriter(l.Id);
+                if (session != null) l.Raw = RawFor(session, l.Id);
             }
             sys.StreamerExe = next.PcExe;
             sys.EncoderExes = next.EncoderExes;
@@ -281,6 +307,7 @@ namespace VRPerformanceLogger
             ThreadPool.QueueUserWorkItem(x => { try { cpuClock = new CpuClock(); } catch (Exception ex) { Log.Error("CPU clock counter failed", ex); } });
             agg.SampleSec = Cfg.SampleSec;
             Log.Info("metrics rows every " + agg.SampleSec + " s");
+            UseCollect();
             IPAddress ip;
             if (Cfg.HeadsetIp != "auto" && IPAddress.TryParse(Cfg.HeadsetIp, out ip)) headsetIp = ip;
             else headsetIp = LoadHeadsetIp();
@@ -364,7 +391,7 @@ namespace VRPerformanceLogger
                 }
 
                 List<ProcInfo> snap = null;
-                bool slow = session == null || (utc - lastSnapUtc).TotalSeconds >= 4.5;   // 5 s, ticks are a few ms late
+                bool slow = session == null || (utc - lastSnapUtc).TotalSeconds >= (Measures.Programs ? 4.5 : 9.5);   // 5 or 10 s, ticks are a few ms late
                 if (slow)
                 {
                     lastSnapUtc = utc;
@@ -419,7 +446,7 @@ namespace VRPerformanceLogger
                 }
                 firstTick = false;
                 // NewLink reports what adb would tell, and starting adb.exe cost more than all the rest: only on request with it.
-                if (adb != null) adb.Active = session != null && streamer != null && (Cfg.Adb == "on" || streamer.Id != "newlink");
+                if (adb != null) adb.Active = session != null && Measures.Headset && streamer != null && (Cfg.Adb == "on" || streamer.Id != "newlink");
                 Step("session start or end");
 
                 try { streamer.Tick(utc); } catch (Exception ex) { Log.ErrorOnce("streamer.tick", "streamer tick failed", ex); }
@@ -431,7 +458,7 @@ namespace VRPerformanceLogger
                     try { s.Poll(); } catch (Exception ex) { Log.ErrorOnce("poll:" + s.Id, "log poll failed: " + s.Id, ex); }
                 }
                 string hl;
-                try { while (hmdRaw.TryDequeue(out hl)) if (session != null) session.RawWriter("hmd").WriteLine(hl); }
+                try { while (hmdRaw.TryDequeue(out hl)) if (session != null && Measures.On("logs")) session.RawWriter("hmd").WriteLine(hl); }
                 catch (Exception ex) { Log.ErrorOnce("hmdraw", "headset log write failed", ex); while (hmdRaw.TryDequeue(out hl)) { } }
                 Step("logs");
 
@@ -479,19 +506,20 @@ namespace VRPerformanceLogger
         void Record(Dictionary<string, double> row, List<ProcInfo> snap, DateTime now, DateTime utc, double dt)
         {
             Step("settings");
-            var gpuByPid = snap != null ? nvml.ProcessUtil() : new Dictionary<int, double[]>();   // since the last call; only used with the programs
+            bool ofGpu = Measures.AnyOf("gpu"), programsGpu = Measures.ProgramsGpu;
+            var gpuByPid = snap != null && programsGpu ? nvml.ProcessUtil() : new Dictionary<int, double[]>();   // since the last call; only used with the programs
             Step("NVML processes");
-            if (gpu != null) gpu.Sample(row, gpuByPid, nvml.NoLoad);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
+            if (gpu != null && (ofGpu || programsGpu)) gpu.Sample(row, gpuByPid, nvml.NoLoad);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
             Step("Windows GPU data");
-            if (cpuClock != null) cpuClock.Sample(row);
-            sys.Sample(snap, dt, row, gpuByPid);
-            if (sys.OtherEncoders.Length > 0)
+            if (cpuClock != null && Measures.On("cpu_mhz")) cpuClock.Sample(row);
+            sys.Sample(Measures.Programs ? snap : null, dt, row, gpuByPid);
+            if (Measures.On("other_cpu") && sys.OtherEncoders.Length > 0)
                 Emit("detector", "encoder_shared", "warning", "other programs use the GPU video encoder: " + string.Join(", ", sys.OtherEncoders),
                      null, 1, null, "processes", sys.OtherEncoders);
             Step("CPU and memory");
-            nvml.Sample(row);
+            if (ofGpu) nvml.Sample(row);
             Step("NVML");
-            net.Sample(row, dt);
+            if (Measures.On("net_tx_mbps")) net.Sample(row, dt);
             pinger.Drain(row);
             lock (state) foreach (var kv in state) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
             lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 70 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
@@ -512,7 +540,8 @@ namespace VRPerformanceLogger
             bool timed = row.TryGetValue("vr_fps", out shownByCompositor);
             if (shownByCompositor > 0) lastShownUtc = utc;
             row["streaming"] = (said ?? (timed && !openvr.Standby && (utc - lastShownUtc).TotalSeconds <= 10)) ? 1 : 0;
-            pinger.Enabled = row["streaming"] == 1;
+            pinger.Enabled = row["streaming"] == 1 && Measures.On("ping_avg");
+            foreach (string c in Measures.Off) row.Remove(c);   // the alerts only see what the user wants collected
             row["span_s"] = Span(dt);
             string line = Columns.Line(now, row);
             session.Observe(row);
@@ -523,8 +552,8 @@ namespace VRPerformanceLogger
             if (snap == null) return;
             var game = snap.FirstOrDefault(p => p.Pid != 0 && p.Pid == openvr.ScenePid)
                        ?? snap.FirstOrDefault(p => string.Equals(p.Name, "VRChat.exe", StringComparison.OrdinalIgnoreCase));
-            ProcessSnapshot.WatchPid = game != null ? game.Pid : 0;   // its threads are read from the next list on
-            if ((utc - lastProcListUtc).TotalMinutes >= 15)
+            ProcessSnapshot.WatchPid = game != null && Measures.On("game_thread") ? game.Pid : 0;   // its threads are read from the next list on
+            if (Measures.On("programs") && (utc - lastProcListUtc).TotalMinutes >= 15)
             {
                 lastProcListUtc = utc;
                 session.WriteSnapshot("processes_" + now.ToString("HHmmss", Fmt.Inv) + ".txt", ProcessList(snap));
@@ -554,7 +583,7 @@ namespace VRPerformanceLogger
                 s.WriteSnapshot("steamvr.vrsettings", settings.RawText("steamvr"));
                 if (streamer != null)
                     foreach (var f in streamer.SettingsFiles) s.WriteSnapshot(f.Key + "_settings.json", settings.RawText(f.Key));
-                s.WriteSnapshot("processes_start.txt", ProcessList(snap));
+                if (Measures.On("programs")) s.WriteSnapshot("processes_start.txt", ProcessList(snap));
                 UpdateHeadset();
                 s.StaticJson = CollectStatic(mid);
                 s.WriteSessionJson(null, null);
@@ -566,7 +595,8 @@ namespace VRPerformanceLogger
                 Parsers.LearnPlayers(vrcText);
                 foreach (var src in Sources)
                 {
-                    var w = s.RawWriter(src.Id);
+                    var w = RawFor(s, src.Id);
+                    if (w == null) { src.Raw = null; continue; }
                     string ctx = null;
                     try { ctx = src.ReadTailFiltered(256 * 1024); } catch { }
                     if (!string.IsNullOrEmpty(ctx))
@@ -1144,7 +1174,7 @@ namespace VRPerformanceLogger
                     "logger_version", Version) + "\n", utf8);
                 File.WriteAllLines(Path.Combine(dir, "events_tail.jsonl"), eventRing.ToArray(), utf8);
                 File.WriteAllLines(Path.Combine(dir, "metrics_tail.csv"), new[] { Columns.Header() }.Concat(metricRing), utf8);
-                // In a session, raw\ already holds these lines: not read and written again while the PC struggles.
+                // In a session, raw\ already holds these lines (unless the user wants none): not read and written again while the PC struggles.
                 if (session == null) foreach (var s in Sources)
                 {
                     string tail = null;
@@ -1239,7 +1269,7 @@ namespace VRPerformanceLogger
                         "dedicated_mb", Math.Round(a.DedicatedMB), "shared_mb", Math.Round(a.SharedMB), "driver", a.Driver,
                         "temp_warning_c", a.TempWarnC))).ToList(),
                     "cpu_base_mhz", cpuClock != null ? cpuClock.BaseMhz : double.NaN,
-                    "metrics_sample_sec", agg.SampleSec,
+                    "metrics_sample_sec", agg.SampleSec, "collect", Cfg.Collect, "not_collected", NotCollected(),
                     "nic", net.NicName, "nic_description", net.NicDescription, "nic_link_mbps", net.LinkMbps,
                     "hags_HwSchMode", hags, "game_mode", gameMode, "power_scheme", SchemeName(scheme))));
 

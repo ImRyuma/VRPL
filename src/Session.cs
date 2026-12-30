@@ -87,9 +87,11 @@ namespace VRPerformanceLogger
         {
             var sb = new StringBuilder(512);
             sb.Append(now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append(',').Append(Fmt.EpochMs(now));
+            var off = Measures.Off;
             foreach (string c in Names)
             {
                 sb.Append(',');
+                if (off.Contains(c)) continue;
                 double v;
                 if (row.TryGetValue(c, out v)) sb.Append(Fmt.Num(v));
                 else if (Counters.Contains(c)) sb.Append('0');
@@ -187,8 +189,10 @@ namespace VRPerformanceLogger
             if (streaming)
                 foreach (string k in Columns.SummaryStream)
                     if (row.TryGetValue(k, out v) && !double.IsNaN(v)) series[k].Add((float)v);
+            var off = Measures.Off;
             foreach (string k in Columns.SummarySums)
             {
+                if (off.Contains(k)) continue;
                 if (k == "ping_loss" && !streaming) continue;   // a headset that sleeps answers no ping
                 if (!row.TryGetValue(k, out v)) v = Columns.Counters.Contains(k) ? 0 : double.NaN;
                 if (double.IsNaN(v)) continue;

@@ -244,6 +244,9 @@ namespace VRPerformanceLogger
         public bool AdbWifi = true;
         public int SessionEndGraceSec = 20;
         public int SampleSec = 1;
+        /// <summary>What is collected: essential | standard | full | custom, and the items of custom (Measures).</summary>
+        public string Collect = "full";
+        public string[] CollectItems = Measures.Items.Select(i => i.Id).ToArray();
         /// <summary>auto | newlink | pico | alvr | vd | steamlink | none (StreamerRegistry).</summary>
         public string Streamer = "auto";
         /// <summary>auto | off: SteamVR's frame timing through OpenVR (OpenVrBaseline).</summary>
@@ -267,7 +270,7 @@ namespace VRPerformanceLogger
         public string Language = "auto";
 
         /// <summary>Keys the window changes. They are saved to user.ini in the data folder and win over config.ini.</summary>
-        public static readonly string[] UserKeys = { "streamer", "sample_sec", "language" };
+        public static readonly string[] UserKeys = { "streamer", "sample_sec", "language", "collect", "collect_items" };
 
         public static Config Load(string file)
         {
@@ -288,6 +291,8 @@ namespace VRPerformanceLogger
             sb.Append("streamer = ").Append(Streamer).Append("\r\n");
             sb.Append("sample_sec = ").Append(SampleSec).Append("\r\n");
             sb.Append("language = ").Append(Language).Append("\r\n");
+            sb.Append("collect = ").Append(Collect).Append("\r\n");
+            if (Collect == "custom") sb.Append("collect_items = ").Append(string.Join(", ", CollectItems)).Append("\r\n");
             Directory.CreateDirectory(DataDir);
             string tmp = UserFile + ".tmp";
             File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
@@ -333,6 +338,11 @@ namespace VRPerformanceLogger
                         if (StreamerRegistry.Ids.Contains(sv)) c.Streamer = sv;
                         else Log.Warn("config.ini: unknown streamer \"" + v + "\", using auto");
                         break;
+                    case "collect":
+                        if (Measures.Modes.Contains(v.ToLowerInvariant())) c.Collect = v.ToLowerInvariant();
+                        else Log.Warn("unknown collect \"" + v + "\", using " + c.Collect);
+                        break;
+                    case "collect_items": c.CollectItems = v.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray(); break;
                     case "openvr": c.OpenVr = v.ToLowerInvariant() == "off" ? "off" : "auto"; break;
                     case "alvr_port": if (int.TryParse(v, out n) && n > 0 && n < 65536) c.AlvrPort = n; break;
                     case "watch":

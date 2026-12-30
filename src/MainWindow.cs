@@ -66,11 +66,12 @@ namespace VRPerformanceLogger
         readonly ListBox sessions = new ListBox();
         readonly CardPanel settingsCard;
         readonly Label settingsTitle = new Label(), streamerLbl = new Label(), sampleLbl = new Label(), sampleNote = new Label(),
-                       langLbl = new Label(), autostartLbl = new Label(), managedLbl = new Label(), dataLbl = new Label();
-        readonly Choice streamerBox, langBox;
+                       langLbl = new Label(), autostartLbl = new Label(), managedLbl = new Label(), dataLbl = new Label(),
+                       collectLbl = new Label(), collectNote = new Label();
+        readonly Choice streamerBox, langBox, collectBox;
         readonly Stepper sampleBox;
         readonly ToggleSwitch autostartBox;
-        readonly FlatButton dataBtn;
+        readonly FlatButton dataBtn, collectBtn;
         readonly ToolTip tips = new ToolTip();
         Icon appIcon;
         Dictionary<string, double> shownRow;
@@ -110,6 +111,8 @@ namespace VRPerformanceLogger
             sampleBox = new Stepper(T);
             streamerBox = new Choice(T);
             langBox = new Choice(T);
+            collectBox = new Choice(T);
+            collectBtn = new FlatButton(T) { Surface = T.Card };
             autostartBox = new ToggleSwitch(T);
             dataBtn = new FlatButton(T) { Glyph = "\uE838", Surface = T.Card };
 
@@ -192,24 +195,36 @@ namespace VRPerformanceLogger
             var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, BackColor = T.Card };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (var l in new[] { streamerLbl, sampleLbl, langLbl, autostartLbl, dataLbl })
+            foreach (var l in new[] { streamerLbl, collectLbl, sampleLbl, langLbl, autostartLbl, dataLbl })
             {
                 l.AutoSize = true; l.Anchor = AnchorStyles.Left; l.Margin = new Padding(0, D(12), D(24), D(12));
                 l.ForeColor = T.Text; l.BackColor = T.Card; l.MaximumSize = new Size(D(230), 0);
             }
-            foreach (var cb in new[] { streamerBox, langBox })
+            foreach (var cb in new[] { streamerBox, langBox, collectBox })
             {
                 cb.Size = new Size(D(280), D(34)); cb.Anchor = AnchorStyles.Left; cb.Margin = new Padding(0, D(6), 0, D(6));
             }
             sampleBox.Size = new Size(D(112), D(32));
             sampleBox.Minimum = 1;
             sampleBox.Maximum = 30;
-            foreach (var l in new[] { sampleNote, managedLbl }) { l.AutoSize = true; l.ForeColor = T.Text2; l.BackColor = T.Card; l.Font = T.Small; }
+            foreach (var l in new[] { sampleNote, managedLbl, collectNote }) { l.AutoSize = true; l.ForeColor = T.Text2; l.BackColor = T.Card; l.Font = T.Small; }
             sampleNote.Margin = new Padding(D(10), D(8), 0, 0);
             sampleNote.MaximumSize = new Size(D(200), 0);   // what is left of the row at the default size; longer languages take two lines
             var sampleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, D(4), 0, D(4)), BackColor = T.Card, Anchor = AnchorStyles.Left };
             sampleRow.Controls.Add(sampleBox);
             sampleRow.Controls.Add(sampleNote);
+            // What is collected: the mode, the list of the custom one, and what the mode gives.
+            collectNote.MaximumSize = new Size(D(390), 0);
+            collectNote.Margin = new Padding(D(2), 0, 0, D(8));
+            collectBtn.Margin = new Padding(D(8), D(6), 0, D(6));
+            collectBtn.Click += (o, e) => ChooseCollected();
+            var collectRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0), BackColor = T.Card };
+            collectRow.Controls.Add(collectBox);
+            collectRow.Controls.Add(collectBtn);
+            var collectCell = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.TopDown, Margin = new Padding(0), BackColor = T.Card, Anchor = AnchorStyles.Left };
+            collectCell.Controls.Add(collectRow);
+            collectCell.Controls.Add(collectNote);
+            collectLbl.Anchor = AnchorStyles.Left | AnchorStyles.Top;
             autostartBox.Size = new Size(D(48), D(28));
             autostartBox.Anchor = AnchorStyles.Left;
             managedLbl.Margin = new Padding(0, D(12), 0, D(12));
@@ -217,15 +232,17 @@ namespace VRPerformanceLogger
             dataBtn.Anchor = AnchorStyles.Left;
             dataBtn.Click += (o, e) => TrayApp.OpenFolder(core.DataDir);
             grid.Controls.Add(streamerLbl, 0, 0); grid.Controls.Add(streamerBox, 1, 0);
-            grid.Controls.Add(sampleLbl, 0, 1); grid.Controls.Add(sampleRow, 1, 1);
-            grid.Controls.Add(langLbl, 0, 2); grid.Controls.Add(langBox, 1, 2);
-            grid.Controls.Add(autostartLbl, 0, 3); grid.Controls.Add(autostartBox, 1, 3);
-            grid.Controls.Add(managedLbl, 0, 4); grid.SetColumnSpan(managedLbl, 2);
-            grid.Controls.Add(dataLbl, 0, 5); grid.Controls.Add(dataBtn, 1, 5);
+            grid.Controls.Add(collectLbl, 0, 1); grid.Controls.Add(collectCell, 1, 1);
+            grid.Controls.Add(sampleLbl, 0, 2); grid.Controls.Add(sampleRow, 1, 2);
+            grid.Controls.Add(langLbl, 0, 3); grid.Controls.Add(langBox, 1, 3);
+            grid.Controls.Add(autostartLbl, 0, 4); grid.Controls.Add(autostartBox, 1, 4);
+            grid.Controls.Add(managedLbl, 0, 5); grid.SetColumnSpan(managedLbl, 2);
+            grid.Controls.Add(dataLbl, 0, 6); grid.Controls.Add(dataBtn, 1, 6);
             settingsCard.Controls.Add(grid);
             settings.Controls.Add(settingsCard);
             settings.Controls.Add(settingsTitle);
             streamerBox.SelectedIndexChanged += (o, e) => OnStreamer();
+            collectBox.SelectedIndexChanged += (o, e) => OnCollect();
             sampleBox.ValueChanged += (o, e) => OnSample();
             langBox.SelectedIndexChanged += (o, e) => OnLanguage();
             autostartBox.CheckedChanged += (o, e) => OnAutostart();
@@ -300,6 +317,15 @@ namespace VRPerformanceLogger
             settingsTitle.Text = Texts.T("app.settings");
             streamerLbl.Text = Texts.T("app.streamer");
             sampleLbl.Text = Texts.T("app.sample");
+            collectLbl.Text = Texts.T("app.collect");
+            collectBox.AccessibleName = collectLbl.Text;
+            collectBtn.Text = Texts.T("app.collect.choose");
+            collectBtn.Size = collectBtn.Measure();
+            collectBox.Items.Clear();
+            foreach (string m in Measures.Modes) collectBox.Items.Add(Texts.T("app.collect." + m));
+            collectBox.SelectedIndex = Array.IndexOf(Measures.Modes, cfg.Collect);
+            collectBox.Invalidate();
+            ShowCollect();
             langLbl.Text = Texts.T("app.language");
             autostartLbl.Text = Texts.T("app.autostart");
             managedLbl.Text = cfg.ManagedBy.Length > 0 ? Texts.T("app.managed", "app", cfg.ManagedBy) : "";
@@ -353,6 +379,35 @@ namespace VRPerformanceLogger
             if (id == cfg.Streamer) return;
             core.SetStreamerSetting(id);
             cfg.Streamer = id;   // core applies it on its thread; saved now so the next start uses it
+            Save();
+        }
+
+        void ShowCollect()
+        {
+            collectNote.Text = Texts.T("app.collect." + cfg.Collect + ".note");
+            collectBtn.Visible = cfg.Collect == "custom";
+        }
+
+        void OnCollect()
+        {
+            if (loading || collectBox.SelectedIndex < 0) return;
+            string mode = Measures.Modes[collectBox.SelectedIndex];
+            if (mode == cfg.Collect) return;
+            UseCollect(mode, cfg.CollectItems);
+        }
+
+        void ChooseCollected()
+        {
+            using (var d = new CollectDialog(T, Measures.Of("custom", cfg.CollectItems), appIcon))
+                if (d.ShowDialog(this) == DialogResult.OK) UseCollect("custom", d.Chosen);
+        }
+
+        void UseCollect(string mode, string[] items)
+        {
+            core.SetCollectSetting(mode, items);
+            cfg.Collect = mode;
+            cfg.CollectItems = items;
+            ShowCollect();
             Save();
         }
 
