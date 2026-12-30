@@ -235,7 +235,7 @@ namespace VRPerformanceLogger
     {
         public string DataDir = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\VRPerformanceLogger");
         public string HeadsetIp = "auto";
-        public int PingHz = 4;
+        public int PingHz = 1;
         public string Hotkey = "Ctrl+Alt+M";
         public int RetentionDays = 120;
         public long MaxTotalMB = 8000;

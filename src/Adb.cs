@@ -19,6 +19,8 @@ namespace VRPerformanceLogger
         readonly bool wifi;
         Thread thread;
         volatile bool stop;
+        readonly ManualResetEvent stopped = new ManualResetEvent(false);
+        bool answered;
         volatile bool active;
         Process logcat;
         string serial;
@@ -43,7 +45,7 @@ namespace VRPerformanceLogger
             thread.Start();
         }
 
-        public void Stop() { stop = true; StopLogcat(); }
+        public void Stop() { stop = true; stopped.Set(); StopLogcat(); }
 
         void Loop()
         {
@@ -52,7 +54,7 @@ namespace VRPerformanceLogger
                 try
                 {
                     if (!active) { StopLogcat(); Status = "idle"; Sleep(5000); continue; }
-                    if (serial == null || !Online(serial))
+                    if (serial == null || (!answered && !Online(serial)))
                     {
                         StopLogcat();
                         string found = FindDevice();
@@ -62,7 +64,7 @@ namespace VRPerformanceLogger
                             serial = null;
                             Status = "no device";
                             TryWifiConnect();
-                            Sleep(15000);
+                            Sleep(60000);
                             continue;
                         }
                         serial = found;
@@ -73,8 +75,8 @@ namespace VRPerformanceLogger
                                   null, 10, null, "brand", Brand, "model", Model, "android", androidVersion);
                     }
                     if (logcat == null || logcat.HasExited) StartLogcat();
-                    SampleShell();
-                    Sleep(5000);
+                    answered = SampleShell();
+                    Sleep(30000);   // starting adb.exe is dear, and these values move slowly
                 }
                 catch (Exception ex) { Log.ErrorOnce("adb", "adb loop error", ex); Sleep(15000); }
             }
@@ -83,7 +85,7 @@ namespace VRPerformanceLogger
 
         void Sleep(int ms)
         {
-            for (int i = 0; i < ms / 250 && !stop; i++) Thread.Sleep(250);
+            stopped.WaitOne(ms);
         }
 
         string Run(string args, int timeoutMs)
@@ -188,7 +190,8 @@ namespace VRPerformanceLogger
             try { p.Dispose(); } catch { }
         }
 
-        void SampleShell()
+        /// <summary>False when the headset did not answer.</summary>
+        bool SampleShell()
         {
             // Readable as the adb shell user (no root): dumpsys wifi stops early thanks to grep -m1.
             string cmd = "shell \"echo WIFI $(dumpsys wifi | grep -m1 mWifiInfo); dumpsys battery | grep -E '^  (level|temperature|AC powered|USB powered):';"
@@ -199,7 +202,7 @@ namespace VRPerformanceLogger
                              + (Brand == "meta" ? " dumpsys OVRRemoteService 2>/dev/null | grep -i -m 8 battery;" : "")
                              + "\"";
             string o = Run("-s " + serial + " " + cmd, 6000);
-            if (o == null) return;
+            if (o == null) return false;
             bool sawPower = false, charging = false, sawZone = false;
             double hal = double.NaN;
             foreach (string raw in o.Split('\n'))
@@ -207,7 +210,7 @@ namespace VRPerformanceLogger
                 string l = raw.Trim();
                 string[] f = l.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 if (f.Length == 0) continue;
-                // Sampled every 5 s: kept as "fresh" values so every metrics row carries them.
+                // Sampled every 30 s: kept as "fresh" values so every metrics row carries them.
                 if (f[0] == "WIFI")
                 {
                     core.SetFresh("hmd_rssi", Field(l, @"RSSI: (-?\d+)"));
@@ -250,6 +253,7 @@ namespace VRPerformanceLogger
             }
             if (sawPower) core.SetFresh("hmd_charging", charging ? 1 : 0);
             if (!sawZone && !double.IsNaN(hal)) core.SetFresh("hmd_temp_c", hal);   // thermal zones are often unreadable without root
+            return o.Trim().Length > 0;
         }
 
         static double Field(string text, string pattern)

@@ -76,13 +76,19 @@ namespace VRPerformanceLogger
         {
             items.Remove(it.Pid);
             long? code = null;
+            DateTime at = DateTime.Now;
             if (it.Handle != IntPtr.Zero)
             {
                 uint c;
-                if (Native.GetExitCodeProcess(it.Handle, out c) && c != Native.STILL_ACTIVE) code = c;
+                if (Native.GetExitCodeProcess(it.Handle, out c) && c != Native.STILL_ACTIVE)
+                {
+                    code = c;
+                    long created, exited, kernel, user;   // the real end: the programs are only listed every 5 seconds
+                    if (Native.GetProcessTimes(it.Handle, out created, out exited, out kernel, out user) && exited > 0) at = DateTime.FromFileTime(exited);
+                }
                 Native.CloseHandle(it.Handle);
             }
-            core.OnProcessExit(it.Name, it.Pid, it.Main, code, DateTime.Now - it.Start);
+            core.OnProcessExit(it.Name, it.Pid, it.Main, code, at - it.Start, at);
         }
 
         public string[] Running() { return items.Values.Select(i => i.Name + "(" + i.Pid + (i.Main ? "" : ",child") + ")").ToArray(); }

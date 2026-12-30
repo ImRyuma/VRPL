@@ -34,11 +34,18 @@ namespace VRPerformanceLogger
         /// <summary>The game (ProcessSnapshot.WatchPid) and its threads' processor time at the last sample.</summary>
         Dictionary<int, long> lastThreads;
         int lastThreadsPid;
-        /// <summary>The other programs that took the most processor time in the last second, e.g. "opera.exe 12 %, obs64.exe 5 %".</summary>
+        /// <summary>The other programs that took the most processor time between the last two lists, e.g. "opera.exe 12 %, obs64.exe 5 %".</summary>
         public string TopOthers = "";
+
+        /// <summary>Since the last list of programs: seconds, and the PC's processor time (busy, all).</summary>
+        double listSec;
+        long listBusy, listTotal;
+        /// <summary>What the last list told, repeated until the next one.</summary>
+        Dictionary<string, double> listRow = new Dictionary<string, double>();
 
         static long Key(ProcInfo p) { return ((long)p.Pid << 40) ^ p.CreateTime; }
 
+        /// <summary>One sample. snap: the running programs, null when they were not listed this time.</summary>
         public void Sample(List<ProcInfo> snap, double dtSec, Dictionary<string, double> row, Dictionary<int, double[]> gpuByPid)
         {
             long idle, kernel, user;
@@ -48,6 +55,8 @@ namespace VRPerformanceLogger
                 {
                     long di = idle - lastIdle, total = (kernel - lastKernel) + (user - lastUser);
                     if (total > 0) row["cpu"] = 100.0 * (total - di) / total;
+                    listBusy += total - di;
+                    listTotal += total;
                 }
                 lastIdle = idle; lastKernel = kernel; lastUser = user; haveCpu = true;
             }
@@ -68,7 +77,19 @@ namespace VRPerformanceLogger
             }
             catch { }
 
-            if (snap == null) return;
+            listSec += dtSec;
+            if (snap != null)
+            {
+                listRow = new Dictionary<string, double>();
+                SamplePrograms(snap, listSec, listRow, gpuByPid);
+                listSec = 0;
+                listBusy = listTotal = 0;
+            }
+            foreach (var kv in listRow) row[kv.Key] = kv.Value;
+        }
+
+        void SamplePrograms(List<ProcInfo> snap, double dtSec, Dictionary<string, double> row, Dictionary<int, double[]> gpuByPid)
+        {
             var seen = new HashSet<long>();
             var cpuBy = new Dictionary<string, double>();
             var memBy = new Dictionary<string, double>();
@@ -108,8 +129,7 @@ namespace VRPerformanceLogger
             foreach (long k in dead) lastCpu.Remove(k);
 
             // What is left of the whole, so that programs that ended since the last sample count too.
-            double all;
-            if (warm && row.TryGetValue("cpu", out all)) row["other_cpu"] = Math.Max(0, all - cpuBy.Values.Where(x => !double.IsNaN(x)).Sum());
+            if (warm && listTotal > 0) row["other_cpu"] = Math.Max(0, 100.0 * listBusy / listTotal - cpuBy.Values.Where(x => !double.IsNaN(x)).Sum());
             TopOthers = string.Join(", ", others.Where(kv => kv.Value >= 1).OrderByDescending(kv => kv.Value).Take(3).Select(kv => kv.Key + " " + Fmt.Num(Math.Round(kv.Value)) + " %"));
             foreach (var kv in cpuBy) row[kv.Key + "_cpu"] = kv.Value;
             foreach (var kv in memBy) row[kv.Key + "_mb"] = kv.Value;
@@ -131,11 +151,11 @@ namespace VRPerformanceLogger
                 foreach (var kv in gpuByPid)
                 {
                     string name;
-                    if (kv.Value[1] <= 0 || !byPid.TryGetValue(kv.Key, out name)) continue;
+                    if (kv.Value[1] < 0.5 || !byPid.TryGetValue(kv.Key, out name)) continue;
                     // csrss.exe: Windows itself, seen at 1 to 5 % while only the stream encodes.
                     if (string.Equals(name, "csrss.exe", StringComparison.OrdinalIgnoreCase) || Array.Exists(EncoderExes, x => string.Equals(name, x, StringComparison.OrdinalIgnoreCase))) continue;
                     other += kv.Value[1];
-                    users.Add(name + " " + kv.Value[1] + "%");
+                    users.Add(name + " " + Math.Round(kv.Value[1]) + "%");
                 }
                 row["other_enc"] = other;
                 OtherEncoders = users.ToArray();

@@ -148,6 +148,7 @@
     setStatus(times.length ? t("viewer.rows", { n: times.length.toLocaleString() }) : t("viewer.nodata"));
     draw();
     if (live) liveTimer = setInterval(async () => {
+      if (document.hidden) return;   // catches up once the page is shown again
       const last = times[times.length - 1];
       const atEnd = view && last && view[1] >= last - 1500;
       const whole = atEnd && view[0] <= times[0];

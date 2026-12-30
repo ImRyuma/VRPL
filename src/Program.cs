@@ -675,7 +675,7 @@ namespace VRPerformanceLogger
             var u2 = new Config { DataDir = ud };
             u2.LoadUser();
             Directory.Delete(ud, true);
-            Check(o, "user.ini round trip, other keys ignored", u2.Streamer == "pico" && u2.SampleSec == 7 && u2.Language == "ja" && u2.PingHz == 4,
+            Check(o, "user.ini round trip, other keys ignored", u2.Streamer == "pico" && u2.SampleSec == 7 && u2.Language == "ja" && u2.PingHz == 1,
                   u2.Streamer + "/" + u2.SampleSec + "/" + u2.Language + "/" + u2.PingHz);
             var csvCells = SessionIndex.Split("a,\"b,c\",\"say \"\"hi\"\"\",,e");
             Check(o, "sessions.csv line split", csvCells.Count == 5 && csvCells[1] == "b,c" && csvCells[2] == "say \"hi\"" && csvCells[3] == "" && csvCells[4] == "e",
@@ -854,6 +854,16 @@ namespace VRPerformanceLogger
             var loadRow = new Dictionary<string, double>();
             load.Sample(ProcessSnapshot.Take(), busy.Elapsed.TotalSeconds, loadRow, null);
             ProcessSnapshot.WatchPid = 0;
+            var between = new Dictionary<string, double>();
+            load.Sample(null, 1, between, null);
+            Check(o, "between two lists of programs, the last values are repeated", between["game_thread"] == loadRow["game_thread"] && between["other_cpu"] == loadRow["other_cpu"]);
+            busy.Restart();
+            while (busy.ElapsedMilliseconds < 400) { }
+            ProcessSnapshot.WatchPid = me;
+            var after = new Dictionary<string, double>();
+            load.Sample(ProcessSnapshot.Take(), busy.Elapsed.TotalSeconds, after, null);
+            ProcessSnapshot.WatchPid = 0;
+            Check(o, "a list covers the seconds since the last one", after["game_thread"] > 20 && after["game_thread"] < 45, Fmt.Num(after["game_thread"]));
             Check(o, "a thread that never waits reads about 100 % of a processor", loadRow["game_thread"] > 70 && loadRow["game_thread"] < 115 && loadRow["other_cpu"] > 0 && loadRow["other_cpu"] <= 100,
                   Fmt.Num(loadRow["game_thread"]) + " / " + Fmt.Num(loadRow["other_cpu"]) + " " + load.TopOthers);
             var secs = new Queue<int>();

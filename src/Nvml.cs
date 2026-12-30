@@ -136,10 +136,12 @@ namespace VRPerformanceLogger
                     var s = samples[i];
                     if (s.timeStamp > lastProcTs) lastProcTs = s.timeStamp;
                     double[] v;
-                    if (!result.TryGetValue((int)s.pid, out v)) { v = new double[2]; result[(int)s.pid] = v; }
-                    v[0] = Math.Max(v[0], s.smUtil);
-                    v[1] = Math.Max(v[1], s.encUtil);
+                    if (!result.TryGetValue((int)s.pid, out v)) { v = new double[3]; result[(int)s.pid] = v; }
+                    v[0] += s.smUtil;
+                    v[1] += s.encUtil;
+                    v[2]++;
                 }
+                foreach (var v in result.Values) { v[0] /= v[2]; v[1] /= v[2]; }   // the mean since the last call
             }
             catch (EntryPointNotFoundException) { off.Add("proc"); }
             return result;

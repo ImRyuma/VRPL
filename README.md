@@ -183,7 +183,7 @@ The other columns are the same for every streamer:
 | `vr_app_gpu_ms`, `vr_app_gpu_ms_max` | application GPU time per frame, mean and slowest frame (up to 2.3.0 it also counted SteamVR's compositor) |
 | `vr_cmp_gpu_ms`, `vr_cmp_cpu_ms`, `vr_frame_ms`, `vr_hz` | compositor GPU and CPU time, application frame interval, display refresh rate; `vr_frame_ms_max` is the longest frame of the game |
 | `hmd_temp_c`, `hmd_load`, `hmd_app_fps`, `hmd_stale`, `hmd_tear`, `hmd_cpu_lvl`, `hmd_gpu_lvl`, `hmd_cpu_pct`, `hmd_gpu_pct`, `hmd_ctl_left`, `hmd_ctl_right` | over adb only: Android thermal zones and load; Meta's `VrApi` line (Quest) and VIVE's `VRMetric` frame rate; controller batteries |
-| `ping_avg`, `ping_max`, `ping_loss` | ping to the headset, 4 per second |
+| `ping_avg`, `ping_max`, `ping_loss` | ping to the headset while it streams, `ping_hz` per second |
 | `net_tx_mbps`, `net_rx_mbps`, `net_err`, `tcp_retrans`, `udp_tx_pps`, `udp_rx_err` | network adapter that reaches the headset, machine-wide TCP and UDP counters |
 | `gpu_util` ... `gpu_vendor` | GPU load, encoder and decoder load, NVENC sessions / fps / latency, temperature, power, clocks, VRAM, P-state, throttle reasons, fan, shared memory: NVML on NVIDIA, Windows (WDDM) for every vendor |
 | `cpu`, `cpu_mhz`, `ram_free_mb`, `commit_pct`, `ac_power` | CPU %, actual CPU clock, free RAM, commit charge, mains power |
@@ -205,10 +205,10 @@ statistics always use every second.
 | `alvr_port` | `8082` | ALVR's `connection.web_server_port` |
 | `data_dir` | `%LOCALAPPDATA%\VRPerformanceLogger` | where sessions are stored |
 | `headset_ip` | `auto` | read from the streamer's TCP connection to the headset; set it for UDP-only streamers (Steam Link, ALVR without TCP) to get ping and adb over Wi-Fi |
-| `ping_hz` | `4` | pings per second to the headset (0 disables) |
+| `ping_hz` | `1` | pings per second to the headset while it streams (0 disables, 4 finds shorter Wi-Fi drops) |
 | `hotkey` | `Ctrl+Alt+M` | "mark an issue now" |
 | `retention_days`, `max_total_mb` | `120`, `8000` | disk budget: older sessions are deleted first (0 = no limit) |
-| `adb`, `adb_path`, `adb_wifi` | `auto`, platform-tools path, `true` | optional headset statistics over adb (developers) |
+| `adb`, `adb_path`, `adb_wifi` | `auto`, platform-tools path, `true` | optional headset statistics over adb (developers), every 30 seconds. `auto` leaves adb alone with NewLink, which reports them itself; `on` uses it there too |
 | `session_end_grace_sec` | `20` | seconds without `vrserver.exe` before a session closes |
 | `sample_sec` | `1` | seconds per `metrics.csv` row, 1 to 30 |
 | `watch` | SteamVR, VRChat, VR tools, the streamers | processes whose start and exit are recorded |
@@ -228,9 +228,9 @@ sessions\<yyyy-MM-dd>\             one folder per day
   events.jsonl                    one JSON object per line: what happened, when, from which source
   snapshots\                      SteamVR settings and the streamer's settings at start and after each change, process lists
   raw\*.log.gz                    log lines written during the session (spam, other players' names and device ids removed)
-  incidents\<time>_<kind>\        info.json, the last 3 minutes of metrics, the last 200 events, 300 KB of every log
+  incidents\<time>_<kind>\        info.json, the last 3 minutes of metrics, the last 200 events (the logs are in raw\)
 background\events_<date>.jsonl    events outside sessions
-background\incidents\             incidents outside sessions (the newest 100)
+background\incidents\             incidents outside sessions (the newest 100), with 300 KB of every log
 sessions.pending.csv              rows waiting while sessions.csv is locked by another program (Excel), added at the next session end
 logger.log                        the logger's own log
 ```
@@ -257,7 +257,7 @@ starts, loads or closes is no freeze. One freeze makes one alert: freeze seconds
   under 80 %, one frame that takes 250 ms or more on the GPU. The encoder then waits for the GPU and the stream throughput
   falls: these are listed as consequences, and the next 5 seconds stay part of the same freeze.
 - **Encoder stall**: under 60 % of the usual pictures and the encode time triples to 40 ms or more while the GPU is under 95 %.
-- **Wi-Fi or headset**: no ping answered for a whole second, or pose updates stalled for 250 ms or more.
+- **Wi-Fi or headset**: no ping answered for a whole second (two pings or more), or pose updates stalled for 250 ms or more.
 - **Network**: under 60 % of the usual pictures, the stream throughput halves, and the network itself shows trouble: a lost
   ping, a ping of 60 ms or more, pictures held back, or 50 ms of video waiting.
 - **Game or PC**: under 25 % of the usual pictures with none of the above (loading, processor, SteamVR). Told about 5 s

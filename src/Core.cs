@@ -102,6 +102,11 @@ namespace VRPerformanceLogger
         volatile bool stopping;
         EventWaitHandle stopSignal;
         DateTime lastTickUtc = DateTime.MinValue, vrGoneSinceUtc = DateTime.MinValue, lastHeadsetUtc = DateTime.MinValue;
+        /// <summary>When the running programs were listed last, the settings files looked at, and SteamVR's server seen in that list.</summary>
+        DateTime lastSnapUtc = DateTime.MinValue, lastSettingsUtc = DateTime.MinValue;
+        bool vrRunning;
+        double silentPings;
+        readonly ManualResetEvent wake = new ManualResetEvent(false);
         DateTime lastProcListUtc = DateTime.MinValue, lastRetentionUtc = DateTime.MinValue;
         long ticks;
         bool firstTick = true;
@@ -293,6 +298,7 @@ namespace VRPerformanceLogger
         {
             if (stopping) return;
             stopping = true;
+            wake.Set();
             try { if (thread != null) thread.Join(5000); } catch { }
             pinger.Stop();
             if (adb != null) adb.Stop();
@@ -322,14 +328,18 @@ namespace VRPerformanceLogger
             {
                 try { Tick(); }
                 catch (Exception ex) { Log.ErrorOnce("tick", "tick failed", ex); }
-                next += 1000;
+                next += session != null ? 1000 : 5000;   // nothing to measure outside a session: only wait for SteamVR
                 long wait = next - sw.ElapsedMilliseconds;
-                if (wait > 0) Thread.Sleep((int)wait);
-                else next = sw.ElapsedMilliseconds;
+                if (wait <= 0) next = sw.ElapsedMilliseconds;
+                else if (stopSignal != null && !StopRequested) WaitHandle.WaitAny(new WaitHandle[] { wake, stopSignal }, (int)wait);
+                else wake.WaitOne((int)wait);
             }
         }
 
-        // ------------------------------------------------------------------ the 1 Hz tick
+        // ------------------------------------------------------------------ the tick: every second in a session, else every 5
+        // Only what shows a short freeze and costs little is read every second: SteamVR's frame timings (it keeps 1.4 s of them), the
+        // GPU, the network and the streamer's live values. The list of programs (half of the tick's cost) and the logs, whose
+        // lines carry their time, are read every 5 seconds.
 
         void Tick()
         {
@@ -354,15 +364,20 @@ namespace VRPerformanceLogger
                 }
 
                 List<ProcInfo> snap = null;
-                try { snap = ProcessSnapshot.Take(); }
-                catch (Exception ex) { Log.ErrorOnce("snap", "process snapshot failed", ex); }
-                bool vr = false;
+                bool slow = session == null || (utc - lastSnapUtc).TotalSeconds >= 4.5;   // 5 s, ticks are a few ms late
+                if (slow)
+                {
+                    lastSnapUtc = utc;
+                    try { snap = ProcessSnapshot.Take(); }
+                    catch (Exception ex) { Log.ErrorOnce("snap", "process snapshot failed", ex); }
+                }
                 if (snap != null)
                 {
                     procs.Update(snap);
-                    vr = snap.Any(p => string.Equals(p.Name, "vrserver.exe", StringComparison.OrdinalIgnoreCase));
+                    vrRunning = snap.Any(p => string.Equals(p.Name, "vrserver.exe", StringComparison.OrdinalIgnoreCase));
                     lastSnap = snap;
                 }
+                bool vr = vrRunning;
                 Step("processes");
 
                 // SteamVR's frame timing: connect once SteamVR has had a few seconds to start (never starts it).
@@ -383,7 +398,7 @@ namespace VRPerformanceLogger
                     vrSinceUtc = DateTime.MinValue;
                     openvr.Disconnect();
                 }
-                ChooseStreamer(snap, utc, vr);
+                ChooseStreamer(lastSnap, utc, vr);
                 Step("SteamVR connection");
 
                 // VR without SteamVR: a game on the streamer's own OpenXR runtime (NewLink's Library) is recorded too.
@@ -394,7 +409,7 @@ namespace VRPerformanceLogger
                 {
                     vrGoneSinceUtc = DateTime.MinValue;
                     sessionByRuntime = xr;
-                    if (session == null && utc >= noSessionBeforeUtc) StartSession(now, firstTick, snap);
+                    if (session == null && utc >= noSessionBeforeUtc) StartSession(now, firstTick, lastSnap);
                 }
                 else if (session != null)
                 {
@@ -403,6 +418,8 @@ namespace VRPerformanceLogger
                         EndSession(now, sessionByRuntime ? "OpenXR game closed" : "SteamVR closed", false);
                 }
                 firstTick = false;
+                // NewLink reports what adb would tell, and starting adb.exe cost more than all the rest: only on request with it.
+                if (adb != null) adb.Active = session != null && streamer != null && (Cfg.Adb == "on" || streamer.Id != "newlink");
                 Step("session start or end");
 
                 try { streamer.Tick(utc); } catch (Exception ex) { Log.ErrorOnce("streamer.tick", "streamer tick failed", ex); }
@@ -410,6 +427,7 @@ namespace VRPerformanceLogger
 
                 foreach (var s in Sources)
                 {
+                    if (!slow && !streamer.Logs.Contains(s)) continue;   // a streamer's log holds its frame rate or encode time
                     try { s.Poll(); } catch (Exception ex) { Log.ErrorOnce("poll:" + s.Id, "log poll failed: " + s.Id, ex); }
                 }
                 string hl;
@@ -417,7 +435,7 @@ namespace VRPerformanceLogger
                 catch (Exception ex) { Log.ErrorOnce("hmdraw", "headset log write failed", ex); while (hmdRaw.TryDequeue(out hl)) { } }
                 Step("logs");
 
-                if (ticks % 2 == 0) settings.Check();
+                if ((utc - lastSettingsUtc).TotalSeconds >= 9.5) { lastSettingsUtc = utc; settings.Check(); }
 
                 var row = new Dictionary<string, double>();
                 Acc.DrainInto(row);   // always drained, so counters do not pile up between sessions
@@ -437,7 +455,7 @@ namespace VRPerformanceLogger
                 if (session != null && ticks % 5 == 0) session.Flush();
                 Step("incidents and files");
                 // Not while recording: it reads every session's folder, seconds during which nothing would be recorded.
-                if (session == null && (utc - lastRetentionUtc).TotalHours >= 1)
+                if (session == null && (utc - lastRetentionUtc).TotalHours >= 24)   // and after each session
                 {
                     lastRetentionUtc = utc;
                     try { Retention.Run(DataDir, Cfg.RetentionDays, Cfg.MaxTotalMB); }
@@ -461,7 +479,7 @@ namespace VRPerformanceLogger
         void Record(Dictionary<string, double> row, List<ProcInfo> snap, DateTime now, DateTime utc, double dt)
         {
             Step("settings");
-            var gpuByPid = nvml.ProcessUtil();
+            var gpuByPid = snap != null ? nvml.ProcessUtil() : new Dictionary<int, double[]>();   // since the last call; only used with the programs
             Step("NVML processes");
             if (gpu != null) gpu.Sample(row, gpuByPid, nvml.NoLoad);   // before NVML, which overwrites what it measures too; fills gpuByPid off NVIDIA
             Step("Windows GPU data");
@@ -476,7 +494,7 @@ namespace VRPerformanceLogger
             net.Sample(row, dt);
             pinger.Drain(row);
             lock (state) foreach (var kv in state) if (!row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value;
-            lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 12 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
+            lock (fresh) foreach (var kv in fresh) if ((utc - kv.Value.Key).TotalSeconds < 70 && !row.ContainsKey(kv.Key)) row[kv.Key] = kv.Value.Value;
             try { streamer.Fill(row, utc); } catch (Exception ex) { Log.ErrorOnce("streamer.fill", "streamer values failed", ex); }
             Step("network and streamer");
             if (!openvr.Fill(row))
@@ -494,6 +512,7 @@ namespace VRPerformanceLogger
             bool timed = row.TryGetValue("vr_fps", out shownByCompositor);
             if (shownByCompositor > 0) lastShownUtc = utc;
             row["streaming"] = (said ?? (timed && !openvr.Standby && (utc - lastShownUtc).TotalSeconds <= 10)) ? 1 : 0;
+            pinger.Enabled = row["streaming"] == 1;
             row["span_s"] = Span(dt);
             string line = Columns.Line(now, row);
             session.Observe(row);
@@ -501,10 +520,11 @@ namespace VRPerformanceLogger
             WriteAggregated(session, agg.Add(now, row));
             Detect(row);
             LastRow = row;
-            var game = snap == null ? null : snap.FirstOrDefault(p => p.Pid != 0 && p.Pid == openvr.ScenePid)
+            if (snap == null) return;
+            var game = snap.FirstOrDefault(p => p.Pid != 0 && p.Pid == openvr.ScenePid)
                        ?? snap.FirstOrDefault(p => string.Equals(p.Name, "VRChat.exe", StringComparison.OrdinalIgnoreCase));
-            ProcessSnapshot.WatchPid = game != null ? game.Pid : 0;   // its threads are read from the next second on
-            if ((utc - lastProcListUtc).TotalMinutes >= 5)
+            ProcessSnapshot.WatchPid = game != null ? game.Pid : 0;   // its threads are read from the next list on
+            if ((utc - lastProcListUtc).TotalMinutes >= 15)
             {
                 lastProcListUtc = utc;
                 session.WriteSnapshot("processes_" + now.ToString("HHmmss", Fmt.Inv) + ".txt", ProcessList(snap));
@@ -572,8 +592,6 @@ namespace VRPerformanceLogger
                 cpuLow.Clear();
                 cpuSpeed.Clear();
                 encoderConfig = null;   // every session tells its encoder settings
-                pinger.Enabled = true;
-                if (adb != null) adb.Active = true;
                 Emit("logger", "session_start", "info", sessionByRuntime ? (mid ? "recording started while an OpenXR game was already running" : "OpenXR game started, recording")
                      : mid ? "recording started while SteamVR was already running" : "SteamVR started, recording",
                      null, 60, null, "dir", s.Dir, "logger_version", Version);
@@ -599,7 +617,7 @@ namespace VRPerformanceLogger
             FlushEvents();
             foreach (var src in Sources) src.Raw = null;
             pinger.Enabled = false;
-            if (adb != null) adb.Active = false;
+            lastRetentionUtc = DateTime.MinValue;
             WriteAggregated(s, agg.Flush());
             if (streamer != null)
             {
@@ -717,7 +735,7 @@ namespace VRPerformanceLogger
             if (session != null && streamer != null) streamer.OnProcessStart(name, main);
         }
 
-        public void OnProcessExit(string name, int pid, bool main, long? code, TimeSpan life)
+        public void OnProcessExit(string name, int pid, bool main, long? code, TimeSpan life, DateTime? at = null)
         {
             bool crash = ExitCodes.IsCrash(code);
             Emit("process", "exit", crash ? "error" : "info", name + " exited: " + ExitCodes.Describe(code), null, 120, null,
@@ -728,7 +746,7 @@ namespace VRPerformanceLogger
             if (key == "vrchat" && main)
             {
                 lock (state) state.Remove("vrc_players");
-                DateTime exitAt = DateTime.Now;
+                DateTime exitAt = at ?? DateTime.Now;
                 // Its last log lines are read first: VRChat ends with code -1 even when it closes normally, only its quit line
                 // tells. A crash, or a close without that line (killed after a freeze): which avatar was loading?
                 After(3, () =>
@@ -851,6 +869,8 @@ namespace VRPerformanceLogger
             // A headset that never answers pings (blocked, or another address) proves nothing by not answering.
             if (pmax >= 0) lastPingUtc = DateTime.UtcNow;
             else if ((DateTime.UtcNow - lastPingUtc).TotalSeconds > 10) loss = 0;
+            // Silence adds up over the seconds: at one ping per second, two lost in a row are a headset that does not answer.
+            silentPings = pmax >= 0 || !(loss > 0) ? 0 : silentPings + loss;
             // What is usual starts with the stream: SteamVR alone runs at another rate, and a stream's first second is not whole.
             if (Get(row, "streaming") != 1) usual.Clear();
             double fpsUsual = UsualThenAdd("fps", fps), txUsual = UsualThenAdd("tx", tx), appGpuUsual = UsualThenAdd("app_gpu", appGpu);
@@ -858,7 +878,7 @@ namespace VRPerformanceLogger
             if (Get(row, "streaming") == 1)
             {
                 bool gpuRecent = (DateTime.UtcNow - lastGpuFreezeUtc).TotalSeconds <= 5;
-                var fc = FreezeCause(fps, fpsUsual, tx, txUsual, loss, pmax, gap, skipNet, queue, appGpu, appGpuUsual, appGpuMax, gpuUtil, gpuUsual, enc, encUsual, gpuRecent);
+                var fc = FreezeCause(fps, fpsUsual, tx, txUsual, Math.Max(loss, silentPings), pmax, gap, skipNet, queue, appGpu, appGpuUsual, appGpuMax, gpuUtil, gpuUsual, enc, encUsual, gpuRecent);
                 if (fc != null)
                 {
                     var f = fc.Value;
@@ -867,6 +887,7 @@ namespace VRPerformanceLogger
                     lastFreezeUtc = DateTime.UtcNow;
                     if (!sameFreeze)
                     {
+                        lastSnapUtc = DateTime.MinValue;   // the next tick lists the programs: did SteamVR or the game just close?
                         DateTime at = DateTime.Now;
                         double commit = Get(row, "commit_pct");
                         object[] why = { "net_tx_mbps", tx, "tx_median_10s", txUsual, "ping_loss", loss, "ping_max", pmax,
@@ -1114,7 +1135,7 @@ namespace VRPerformanceLogger
                 DateTime now = DateTime.Now;
                 string baseDir = session != null ? Path.Combine(session.Dir, "incidents") : Path.Combine(DataDir, "background", "incidents");
                 string dir = Path.Combine(baseDir, trigger.ToString("yyyyMMdd_HHmmss", Fmt.Inv) + "_" + Fmt.SafeName(kind));
-                Directory.CreateDirectory(Path.Combine(dir, "logs"));
+                Directory.CreateDirectory(session == null ? Path.Combine(dir, "logs") : dir);
                 FlushEvents();
                 var utf8 = new UTF8Encoding(false);
                 File.WriteAllText(Path.Combine(dir, "info.json"), Json.Obj(
@@ -1123,7 +1144,8 @@ namespace VRPerformanceLogger
                     "logger_version", Version) + "\n", utf8);
                 File.WriteAllLines(Path.Combine(dir, "events_tail.jsonl"), eventRing.ToArray(), utf8);
                 File.WriteAllLines(Path.Combine(dir, "metrics_tail.csv"), new[] { Columns.Header() }.Concat(metricRing), utf8);
-                foreach (var s in Sources)
+                // In a session, raw\ already holds these lines: not read and written again while the PC struggles.
+                if (session == null) foreach (var s in Sources)
                 {
                     string tail = null;
                     try { tail = s.ReadTailFiltered(300 * 1024); } catch { }

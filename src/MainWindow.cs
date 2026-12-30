@@ -121,7 +121,7 @@ namespace VRPerformanceLogger
             ClientSize = new Size((int)(860 * s), (int)(620 * s));
             ActiveControl = sessions;   // not the Mark button: a stray Space would record a mark
             timer = new Timer { Interval = 1000 };
-            timer.Tick += (o, e) => { RefreshState(); RefreshSessions(false); };
+            timer.Tick += (o, e) => { if (WindowState == FormWindowState.Minimized) return; RefreshState(); RefreshSessions(false); };
             timer.Start();
         }
 
