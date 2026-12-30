@@ -48,8 +48,8 @@ it; the logger keeps recording from the notification area.
   and ping, the last freeze alert with its cause, and the recent sessions (from `sessions.csv`) with what matters most
   in each: crashes, freeze alerts, incidents, or none. Double-click a session to open it in the viewer.
 - The side bar also opens the viewer and the session folder, and quits the logger.
-- **Settings**, applied at once without cutting the session: streaming program (automatic or a fixed one), measure
-  interval (`sample_sec`), language (Windows' language or English, French, German, Spanish, Italian, Brazilian
+- **Settings**, applied at once without cutting the session: streaming program (automatic or a fixed one), collected
+  data (essential, standard, full, or a custom list ticked one by one or by category), measure interval (`sample_sec`), language (Windows' language or English, French, German, Spanish, Italian, Brazilian
   Portuguese, Russian, Japanese, Korean, Simplified Chinese), start with Windows, and the data folder.
   They are saved to `user.ini` in the data folder and win over `config.ini`.
 - When another program starts the logger (`managed_by` in `config.ini`, set by NewLink's bundle), the window does not
